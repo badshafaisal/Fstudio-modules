@@ -180,7 +180,13 @@ def _run_step(
         job_queue.set_proc(job_id, None)
 
 
-def run_install_engine_job(job_id: str, hf_token: str = "") -> None:
+def run_install_engine_job(
+    job_id: str,
+    hf_token: str = "",
+    *,
+    download_model: bool = True,
+    manage_job_state: bool = True,
+) -> None:
     """Install isolated PyTorch CUDA 12.4 + lean Chatterbox Main (500M) into runtime/venv-tts/."""
     try:
         gpu = probe_nvidia_gpu()
@@ -191,16 +197,19 @@ def run_install_engine_job(job_id: str, hf_token: str = "") -> None:
         if not uv_bin.is_file():
             raise RuntimeError("Portable uv binary not found in runtime/bin. Run install.sh / install.bat first.")
 
-        req_tts = ROOT_DIR / "backend" / "requirements-tts.txt"
+        req_local = Path(__file__).resolve().with_name("requirements-tts.txt")
+        req_tts = req_local if req_local.is_file() else (ROOT_DIR / "backend" / "requirements-tts.txt")
         if not req_tts.is_file():
-            raise RuntimeError("backend/requirements-tts.txt is missing.")
+            raise RuntimeError("requirements-tts.txt is missing.")
 
         env = build_tts_env(hf_token)
         venv_dir = settings.venv_tts_dir
         py_bin = settings.venv_tts_python_bin
 
-        # Fast-resume: if PyTorch + chatterbox-tts are already installed, skip straight to Main model download
+        # Fast-resume: if PyTorch + chatterbox-tts are already installed, skip runtime install
         if is_engine_installed():
+            if not download_model:
+                return
             rc, out = _run_step(
                 job_id,
                 [str(py_bin), str(WORKER_SCRIPT), "--action", "download"],
@@ -366,7 +375,9 @@ def run_install_engine_job(job_id: str, hf_token: str = "") -> None:
         }
         get_tts_marker_path().write_text(json.dumps(marker_data, indent=2), encoding="utf-8")
 
-        # Step 6: Auto-download Chatterbox Main 500M weights into cache/hf/
+        # Step 6: Auto-download Chatterbox Main 500M weights (skipped when Studio Manager handles model checkbox)
+        if not download_model:
+            return
         rc, out = _run_step(
             job_id,
             [str(py_bin), str(WORKER_SCRIPT), "--action", "download"],
@@ -379,20 +390,24 @@ def run_install_engine_job(job_id: str, hf_token: str = "") -> None:
         if rc != 0:
             raise RuntimeError(out or "Failed to download Chatterbox Main model weights.")
 
-        job_queue.update(
-            job_id,
-            status="completed",
-            stage="ready",
-            percent=100.0,
-            detail="Chatterbox Main (500M) GPU Voice Engine is ready!",
-        )
+        if manage_job_state:
+            job_queue.update(
+                job_id,
+                status="completed",
+                stage="ready",
+                percent=100.0,
+                detail="Chatterbox Main (500M) GPU Voice Engine is ready!",
+            )
     except Exception as exc:
+        if not manage_job_state:
+            raise
         if job_queue.is_cancelled(job_id):
             job_queue.update(job_id, status="cancelled", detail="Installation cancelled.")
         else:
             job_queue.update(job_id, status="error", error=str(exc), detail="Installation failed.")
     finally:
-        job_queue.finish_cleanup(job_id)
+        if manage_job_state:
+            job_queue.finish_cleanup(job_id)
 
 
 def _remove_model_blobs(model_dir: Path) -> None:

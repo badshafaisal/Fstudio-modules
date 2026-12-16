@@ -2,7 +2,7 @@
   "schema_version": "fstudio.module.v1",
   "id": "voice",
   "name": "Voice Studio",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "category": "AI & Audio",
   "tagline": "Chatterbox AI voice generation & cloning (GPU)",
   "description": "Local Chatterbox Main 500M TTS with zero-shot voice cloning, smart sentence chunking, inline [pause Xs] timing, and pitch-preserving speed control.",
@@ -20,6 +20,7 @@
   },
   "backend": {
     "entry": "backend/router.py",
+    "hooks": "backend/hooks.py",
     "api_prefix": "/api/voice",
     "job_namespace": "voice"
   },
@@ -29,7 +30,7 @@
   },
   "dependencies": {
     "python_env": "venv-tts",
-    "managed_by_module": true,
+    "managed_by_module": false,
     "python_packages": [],
     "npm_packages": []
   },
@@ -44,7 +45,7 @@
       "label": "Chatterbox Main (500M)",
       "size_mb": 3050,
       "required": false,
-      "default_selected": false
+      "default_selected": true
     }
   ],
   "db_tables": [],

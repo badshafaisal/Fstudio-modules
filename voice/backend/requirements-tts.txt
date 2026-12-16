@@ -1,0 +1,16 @@
+# Lean runtime dependencies for Chatterbox-Turbo (English 350M) inside isolated runtime/venv-tts/
+# Intentionally excludes gradio, torchvision, spacy-pkuseg, and pykakasi to minimize disk space
+# and avoid dependency conflicts with Fstudio's main FastAPI + faster-whisper venv.
+numpy>=1.24.0,<2.0.0; python_version < "3.13"
+numpy>=2.0.0; python_version >= "3.13"
+librosa==0.11.0
+s3tokenizer
+transformers>=4.46.3
+diffusers==0.29.0
+conformer==0.3.2
+safetensors>=0.5.3
+resemble-perth
+pyloudnorm
+omegaconf
+soundfile
+huggingface-hub
