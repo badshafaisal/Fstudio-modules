@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   AudioLines,
+  Box,
   CheckCircle2,
   Cpu,
   Download,
@@ -12,6 +13,7 @@ import {
   Mic,
   Pause,
   Play,
+  RefreshCw,
   ShieldAlert,
   Sparkles,
   Trash2,
@@ -255,6 +257,8 @@ export default function VoiceStudioDeck({
   const [refDragActive, setRefDragActive] = useState(false)
 
   const [deviceMode, setDeviceMode] = useState('auto')
+  const [selectedModelId, setSelectedModelId] = useState('')
+  const [rescanning, setRescanning] = useState(false)
   const [targetFolder, setTargetFolder] = useState('')
   const [filename, setFilename] = useState('')
   const [outputFormat, setOutputFormat] = useState('wav')
@@ -413,11 +417,12 @@ export default function VoiceStudioDeck({
     }
   }
 
-  const handleInstallEngine = async () => {
+  const handleInstallEngine = async (modelId = 'chatterbox-main') => {
     setInstallingClick(true)
     setError('')
     try {
-      const res = await fetch(`${API_URL}/api/voice/install`, { method: 'POST' })
+      const qs = modelId ? `?model_id=${encodeURIComponent(modelId)}` : ''
+      const res = await fetch(`${API_URL}/api/voice/install${qs}`, { method: 'POST' })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(data.detail || 'Installation could not start')
       await loadStatusAndJobs()
@@ -426,6 +431,12 @@ export default function VoiceStudioDeck({
     } finally {
       setInstallingClick(false)
     }
+  }
+
+  const handleRescanModels = async () => {
+    setRescanning(true)
+    await loadStatusAndJobs()
+    setRescanning(false)
   }
 
   const handleUninstallEngine = async () => {
@@ -553,6 +564,7 @@ export default function VoiceStudioDeck({
           pause_ms: pauseMs,
           speed,
           device: deviceMode,
+          model_id: selectedModel?.id || '',
         }),
       })
       const data = await res.json().catch(() => ({}))
@@ -598,22 +610,76 @@ export default function VoiceStudioDeck({
   }
 
   const gpu = status?.gpu
+  const installedModels = useMemo(() => status?.installed_models || [], [status])
+  const selectedModel = useMemo(
+    () => installedModels.find((m) => m.id === selectedModelId) || installedModels[0] || null,
+    [installedModels, selectedModelId]
+  )
+  useEffect(() => {
+    if (installedModels.length === 0) {
+      if (selectedModelId) setSelectedModelId('')
+    } else if (!installedModels.some((m) => m.id === selectedModelId)) {
+      setSelectedModelId(installedModels[0].id)
+    }
+  }, [installedModels, selectedModelId])
+
+  const isTurbo = Boolean(selectedModel?.supports_expression_tags)
   const vramFreeMb = Number(status?.hardware?.vram_free_mb || 0)
   const effectiveDevice = status?.effective_device || (deviceMode === 'cpu' ? 'cpu' : 'cuda')
-  const lowVram = Boolean(gpu?.eligible && effectiveDevice === 'cuda' && vramFreeMb > 0 && vramFreeMb < 4200)
-  const isReady = Boolean(gpu?.eligible && status?.engine_installed && status?.model_cached)
+  const lowVram = Boolean(gpu?.eligible && effectiveDevice === 'cuda' && vramFreeMb > 0 && vramFreeMb < (isTurbo ? 3500 : 4200))
+  const isReady = Boolean(gpu?.eligible && status?.engine_installed && installedModels.length > 0)
   const pauseChips = status?.pause_tags || DEFAULT_PAUSE_CHIPS
+  const expressionChips = isTurbo ? status?.expression_tags || [] : []
   const durationHint = estimateSpeechDuration(text, speed)
 
   return (
     <ToolDeckShell
       title="Voice Studio Pro"
-      subtitle="· Chatterbox Main 500M"
+      subtitle={selectedModel ? `· ${selectedModel.label}` : '· Chatterbox'}
       icon={AudioLines}
       iconClassName="text-accent"
       onClose={onClose}
       headerExtra={
         <>
+          {gpu?.eligible && status?.engine_installed && (
+            <div className="inline-flex items-center gap-1">
+              {installedModels.length > 0 && (
+                <Select
+                  size="xs"
+                  value={selectedModel?.id || ''}
+                  onChange={(e) => setSelectedModelId(e.target.value)}
+                  title="Installed voice models (from models/voice/ — deleted models are hidden)"
+                  aria-label="Voice model"
+                  className="max-w-[190px]"
+                >
+                  {installedModels.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </Select>
+              )}
+              <IconButton
+                size="xs"
+                variant="ghost"
+                disabled={rescanning}
+                onClick={handleRescanModels}
+                title="Rescan installed models"
+              >
+                <RefreshCw className={`w-3 h-3 ${rescanning ? 'animate-spin' : ''}`} />
+              </IconButton>
+              {onOpenManager && (
+                <IconButton
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => onOpenManager('models')}
+                  title="Download or delete voice models in Model Manager"
+                >
+                  <Box className="w-3.5 h-3.5 text-ink-muted" />
+                </IconButton>
+              )}
+            </div>
+          )}
           {gpu?.eligible && (
             <Select
               size="xs"
@@ -735,29 +801,45 @@ export default function VoiceStudioDeck({
                 <Sparkles className="w-3.5 h-3.5 text-accent shrink-0" />
                 <p className="text-xs font-semibold text-ink">
                   {status.engine_installed
-                    ? 'Download Chatterbox Main (500M) Model'
-                    : 'Install Chatterbox Main 500M Engine (On-Demand)'}
+                    ? 'No Chatterbox Model Installed'
+                    : 'Install Chatterbox Engine (On-Demand)'}
                 </p>
               </div>
               <p className="text-[11px] text-ink-2 leading-relaxed">
                 {status.engine_installed
-                  ? 'PyTorch CUDA 12.4 is already installed. Download only the Main 500M weights (~2.9 GB) into cache/hf/ — no PyTorch reinstall needed.'
-                  : 'Installs PyTorch 2.6 CUDA 12.4 + lean Chatterbox Main (500M) inside isolated runtime/venv-tts/ with --no-cache (zero conflicts, native emotion & pacing control).'}
+                  ? 'PyTorch CUDA is ready. Download Main (500M, emotion/CFG) or Turbo (350M, faster + [chuckle]/[laugh] tags) into models/voice/, or drop your own model folder and click Rescan.'
+                  : 'Installs PyTorch 2.6 CUDA 12.4 + Chatterbox inside isolated runtime/venv-tts/ with --no-cache (supports both Main 500M and Turbo 350M).'}
               </p>
             </div>
 
             {!activeInstallJob && (
-              <Button
-                variant="primary"
-                size="md"
-                icon={Download}
-                loading={installingClick}
-                disabled={installingClick}
-                onClick={handleInstallEngine}
-                className="shrink-0"
-              >
-                {status.engine_installed ? 'Download Main Model' : 'Auto-Install Engine (GPU)'}
-              </Button>
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  icon={Download}
+                  loading={installingClick}
+                  disabled={installingClick}
+                  onClick={() => handleInstallEngine('chatterbox-main')}
+                >
+                  {status.engine_installed ? 'Main (500M)' : 'Install + Main'}
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={Download}
+                  loading={installingClick}
+                  disabled={installingClick}
+                  onClick={() => handleInstallEngine('chatterbox-turbo')}
+                >
+                  {status.engine_installed ? 'Turbo (350M)' : 'Install + Turbo'}
+                </Button>
+                {onOpenManager && (
+                  <Button variant="ghost" size="sm" icon={Box} onClick={() => onOpenManager('models')}>
+                    Models
+                  </Button>
+                )}
+              </div>
             )}
           </div>
 
@@ -831,7 +913,7 @@ export default function VoiceStudioDeck({
           <div className="lg:col-span-7 flex flex-col gap-2 min-h-0">
             <div className="flex flex-wrap items-center justify-between gap-1.5">
               <div className="flex flex-wrap items-center gap-1">
-                <span className="text-[10px] text-ink-muted mr-0.5">Insert pause:</span>
+                <span className="text-[10px] text-ink-muted mr-0.5">{isTurbo ? 'Insert tag:' : 'Insert pause:'}</span>
                 {pauseChips.map((tag) => (
                   <button
                     key={tag}
@@ -839,6 +921,17 @@ export default function VoiceStudioDeck({
                     onClick={() => handleInsertTag(tag)}
                     title={`Insert exact ${tag} silence at cursor`}
                     className="px-1.5 py-0.5 rounded-[var(--radius-xs)] border studio-badge-info text-[10px] font-mono cursor-pointer hover:opacity-90 transition-opacity"
+                  >
+                    {tag}
+                  </button>
+                ))}
+                {expressionChips.map((tag) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => handleInsertTag(tag)}
+                    title={`Turbo expressive cue: ${tag}`}
+                    className="px-1.5 py-0.5 rounded-[var(--radius-xs)] border studio-badge-accent text-[10px] font-mono cursor-pointer hover:opacity-90 transition-opacity"
                   >
                     {tag}
                   </button>
@@ -984,35 +1077,43 @@ export default function VoiceStudioDeck({
 
             {/* Compact 4-Slider Strip: Emotion (Exaggeration), Pacing (CFG), Pause, Speed */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 rounded-[var(--radius-xs)] border border-line-subtle bg-input px-2.5 py-2 text-[10px] text-ink-2">
-              <label className="space-y-1" title="Native emotion exaggeration (0.5 = balanced, 0.7+ = dramatic)">
+              <label
+                className="space-y-1"
+                title={isTurbo ? 'Turbo expressiveness temperature (0.72 calm, 0.80 natural, 0.92 lively)' : 'Native emotion exaggeration (0.5 = balanced, 0.7+ = dramatic)'}
+              >
                 <div className="flex justify-between gap-1">
-                  <span>Emotion</span>
-                  <span className="font-mono text-ink">{exaggeration.toFixed(2)}</span>
+                  <span>{isTurbo ? 'Temp' : 'Emotion'}</span>
+                  <span className="font-mono text-ink">{(isTurbo ? temperature : exaggeration).toFixed(2)}</span>
                 </div>
                 <input
                   type="range"
-                  min="0.25"
-                  max="1.00"
-                  step="0.05"
-                  value={exaggeration}
-                  onChange={(e) => setExaggeration(parseFloat(e.target.value))}
+                  min={isTurbo ? '0.50' : '0.25'}
+                  max={isTurbo ? '0.98' : '1.00'}
+                  step={isTurbo ? '0.02' : '0.05'}
+                  value={isTurbo ? temperature : exaggeration}
+                  onChange={(e) =>
+                    isTurbo
+                      ? setTemperature(parseFloat(e.target.value))
+                      : setExaggeration(parseFloat(e.target.value))
+                  }
                   className="w-full studio-range"
                 />
               </label>
 
               <label
-                className="space-y-1"
-                title="CFG pacing weight (lower 0.30 = slower natural cadence; higher 0.55 = tighter to reference)"
+                className={`space-y-1 ${isTurbo ? 'opacity-45' : ''}`}
+                title={isTurbo ? 'Turbo uses Temperature instead of CFG pacing' : 'CFG pacing weight (lower 0.30 = slower natural cadence; higher 0.55 = tighter to reference)'}
               >
                 <div className="flex justify-between gap-1">
                   <span>Pacing</span>
-                  <span className="font-mono text-ink">{cfgWeight.toFixed(2)}</span>
+                  <span className="font-mono text-ink">{isTurbo ? '—' : cfgWeight.toFixed(2)}</span>
                 </div>
                 <input
                   type="range"
                   min="0.20"
                   max="0.75"
                   step="0.05"
+                  disabled={isTurbo}
                   value={cfgWeight}
                   onChange={(e) => setCfgWeight(parseFloat(e.target.value))}
                   className="w-full studio-range"

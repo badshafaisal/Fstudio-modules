@@ -31,8 +31,8 @@ def update_voice_settings(payload: VoiceSettingsRequest) -> dict:
 
 
 @router.post("/install")
-def install_voice_engine() -> dict:
-    return start_install_engine_service()
+def install_voice_engine(model_id: str = Query("chatterbox-main")) -> dict:
+    return start_install_engine_service(model_id=model_id)
 
 
 @router.delete("/uninstall")

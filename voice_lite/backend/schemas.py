@@ -2,9 +2,6 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 
-EngineId = Literal["kokoro_v1", "kokoro_v1_int8", "piper_en_lessac"]
-
-
 class LiteVoiceSettingsRequest(BaseModel):
     cpu_threads: int | None = Field(None, ge=0, le=256)
     low_priority_cpu: bool | None = None
@@ -12,7 +9,7 @@ class LiteVoiceSettingsRequest(BaseModel):
 
 class GenerateLiteVoiceRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=30000)
-    engine: EngineId = "kokoro_v1"
+    engine: str = "kokoro_v1"
     voice: str = "af_heart"
     target_folder: str = ""
     filename: str = ""

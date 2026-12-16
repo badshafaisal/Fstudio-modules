@@ -12,7 +12,8 @@ from backend.app.shared.gpu_detect import probe_nvidia_gpu
 from backend.app.shared.model_resolver import (
     ensure_model_category_dirs,
     get_chatterbox_target_dir,
-    resolve_chatterbox_local_dir,
+    get_chatterbox_turbo_target_dir,
+    list_installed_chatterbox_models,
 )
 
 MAIN_REPO_ID = "ResembleAI/chatterbox"
@@ -54,7 +55,7 @@ def is_engine_installed() -> bool:
 
 
 def is_main_model_cached() -> bool:
-    return resolve_chatterbox_local_dir() is not None
+    return len(list_installed_chatterbox_models()) > 0
 
 
 def _dir_size_mb(path: Path, follow_symlinks: bool = False) -> float:
@@ -82,14 +83,16 @@ def _dir_size_mb(path: Path, follow_symlinks: bool = False) -> float:
 
 def get_disk_usage_mb() -> dict:
     engine_mb = _dir_size_mb(settings.venv_tts_dir, follow_symlinks=False)
-    active_dir = resolve_chatterbox_local_dir()
-    if active_dir is not None:
-        model_mb = _dir_size_mb(active_dir, follow_symlinks=True)
-    else:
-        model_mb = _dir_size_mb(get_model_cache_dir() / "snapshots", follow_symlinks=True)
+    model_mb = 0.0
+    seen: set[Path] = set()
+    for m in list_installed_chatterbox_models():
+        p = Path(m["path"]).resolve()
+        if p not in seen:
+            seen.add(p)
+            model_mb += _dir_size_mb(p, follow_symlinks=True)
     return {
         "engine_mb": engine_mb,
-        "model_mb": model_mb,
+        "model_mb": round(model_mb, 1),
         "total_mb": round(engine_mb + model_mb, 1),
     }
 
@@ -186,8 +189,11 @@ def run_install_engine_job(
     *,
     download_model: bool = True,
     manage_job_state: bool = True,
+    model_variant: str = "main",
 ) -> None:
-    """Install isolated PyTorch CUDA 12.4 + lean Chatterbox Main (500M) into runtime/venv-tts/."""
+    """Install isolated PyTorch CUDA 12.4 + Chatterbox into runtime/venv-tts/ and optional Main/Turbo weights."""
+    variant = "turbo" if str(model_variant).strip().lower() == "turbo" else "main"
+    variant_label = "Chatterbox Turbo (350M)" if variant == "turbo" else "Chatterbox Main (500M)"
     try:
         gpu = probe_nvidia_gpu()
         if not gpu["eligible"]:
@@ -203,6 +209,8 @@ def run_install_engine_job(
             raise RuntimeError("requirements-tts.txt is missing.")
 
         env = build_tts_env(hf_token)
+        if variant == "turbo":
+            env["STUDIO_CHATTERBOX_DIR"] = str(get_chatterbox_turbo_target_dir())
         venv_dir = settings.venv_tts_dir
         py_bin = settings.venv_tts_python_bin
 
@@ -212,15 +220,15 @@ def run_install_engine_job(
                 return
             rc, out = _run_step(
                 job_id,
-                [str(py_bin), str(WORKER_SCRIPT), "--action", "download"],
+                [str(py_bin), str(WORKER_SCRIPT), "--action", "download", "--variant", variant],
                 env,
                 stage="model",
                 start_pct=10.0,
                 end_pct=99.0,
-                detail="Downloading Chatterbox Main 500M weights (~2.9 GB)...",
+                detail=f"Downloading {variant_label} weights (~3.0 GB)...",
             )
             if rc != 0:
-                raise RuntimeError(out or "Failed to download Chatterbox Main model weights.")
+                raise RuntimeError(out or f"Failed to download {variant_label} weights.")
             marker_data = {
                 "engine": "chatterbox-main",
                 "installed_at": time.time(),
@@ -380,12 +388,12 @@ def run_install_engine_job(
             return
         rc, out = _run_step(
             job_id,
-            [str(py_bin), str(WORKER_SCRIPT), "--action", "download"],
+            [str(py_bin), str(WORKER_SCRIPT), "--action", "download", "--variant", variant],
             env,
             stage="model",
             start_pct=86.0,
             end_pct=99.0,
-            detail="Downloading Chatterbox Main 500M weights (~2.9 GB)...",
+            detail=f"Downloading {variant_label} weights (~3.0 GB)...",
         )
         if rc != 0:
             raise RuntimeError(out or "Failed to download Chatterbox Main model weights.")

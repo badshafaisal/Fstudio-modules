@@ -17,6 +17,7 @@ from backend.app.shared.ffmpeg_client import (
 from backend.app.shared.file_helpers import unique_dest_path
 from backend.app.shared.gpu_detect import get_compute_preferences, resolve_effective_threads
 from backend.app.shared.hardware_probe import get_cpu_cores, probe_hardware
+from backend.app.shared.model_resolver import list_installed_custom_onnx_voice_models
 from .installer import (
     WORKER_SCRIPT,
     build_lite_env,
@@ -88,12 +89,37 @@ def get_lite_status_service() -> dict[str, Any]:
             }
         )
 
+    known_folders = {str(spec["folder_name"]) for spec in LITE_ENGINES}
+    installed_models: list[dict[str, Any]] = []
+    for eng in engines_out:
+        if eng["installed"]:
+            spec = LITE_ENGINES_BY_ID[eng["id"]]
+            mdir = Path(eng["path"])
+            installed_models.append(
+                {
+                    "id": eng["id"],
+                    "backend": eng["backend"],
+                    "label": eng["label"],
+                    "short_label": eng["short_label"],
+                    "model_file_path": str(mdir / spec["model_file"]),
+                    "voices_file_path": str(mdir / spec["voices_file"]) if spec.get("voices_file") else "",
+                    "config_file_path": str(mdir / spec["config_file"]) if spec.get("config_file") else "",
+                    "default_voice": eng["default_voice"],
+                    "ram_hint": eng["ram_hint"],
+                    "low_ram_warning": eng["low_ram_warning"],
+                    "is_custom": False,
+                }
+            )
+    for cm in list_installed_custom_onnx_voice_models(known_folders):
+        installed_models.append({**cm, "low_ram_warning": ""})
+
     return {
         "hardware": hw,
         "compute": compute,
         "effective_threads": resolve_effective_threads(compute["cpu_threads"]),
         "runtime_installed": is_lite_runtime_installed(),
         "engines": engines_out,
+        "installed_models": installed_models,
         "voices": {"kokoro": KOKORO_VOICES, "piper": PIPER_VOICES},
         "disk_usage": get_lite_disk_usage_mb(),
         "active_install_job": active_install,
@@ -199,8 +225,7 @@ def _master_audio(raw_wav: Path, dest_file: Path, output_format: str, job_id: st
 def _run_generate_job(
     job_id: str,
     payload: GenerateLiteVoiceRequest,
-    spec: dict[str, Any],
-    model_dir: Path,
+    model_info: dict[str, Any],
     base_dir: Path,
     target_dir: Path,
     threads: int,
@@ -219,8 +244,8 @@ def _run_generate_job(
         text_file.write_text(payload.text.strip(), encoding="utf-8")
         raw_wav = tmp_dir / "raw.wav"
 
-        backend = spec["backend"]
-        voice_id = (payload.voice or spec["default_voice"]).strip() or spec["default_voice"]
+        backend = str(model_info["backend"])
+        voice_id = (payload.voice or model_info["default_voice"]).strip() or str(model_info["default_voice"])
         lang = resolve_voice_lang(backend, voice_id)
 
         cmd = [
@@ -229,7 +254,7 @@ def _run_generate_job(
             "--backend",
             backend,
             "--model-file",
-            str(model_dir / spec["model_file"]),
+            str(model_info["model_file_path"]),
             "--voice",
             voice_id,
             "--lang",
@@ -245,10 +270,10 @@ def _run_generate_job(
             "--threads",
             str(threads),
         ]
-        if backend == "kokoro":
-            cmd.extend(["--voices-file", str(model_dir / spec["voices_file"])])
-        elif spec.get("config_file"):
-            cmd.extend(["--config-file", str(model_dir / spec["config_file"])])
+        if backend == "kokoro" and model_info.get("voices_file_path"):
+            cmd.extend(["--voices-file", str(model_info["voices_file_path"])])
+        elif model_info.get("config_file_path"):
+            cmd.extend(["--config-file", str(model_info["config_file_path"])])
         if low_priority:
             cmd.append("--low-priority")
 
@@ -351,12 +376,13 @@ def _run_generate_job(
 def start_generate_lite_voice_service(payload: GenerateLiteVoiceRequest) -> dict[str, Any]:
     if not is_lite_runtime_installed():
         raise HTTPException(status_code=400, detail="Voice Lite CPU runtime is not installed yet.")
-    spec = LITE_ENGINES_BY_ID.get(payload.engine)
-    if not spec:
-        raise HTTPException(status_code=400, detail=f"Unknown engine '{payload.engine}'.")
-    model_dir = resolve_engine_model_dir(payload.engine)
-    if model_dir is None:
-        raise HTTPException(status_code=400, detail=f"{spec['short_label']} model is not downloaded yet.")
+    installed = get_lite_status_service()["installed_models"]
+    if not installed:
+        raise HTTPException(status_code=400, detail="No CPU voice model is installed. Download Kokoro or Piper first.")
+    req_id = (payload.engine or "").strip()
+    model_info = next((m for m in installed if m["id"] == req_id), None) if req_id else installed[0]
+    if model_info is None:
+        raise HTTPException(status_code=400, detail="Selected model is no longer installed. Please refresh and pick another model.")
 
     cleaned = payload.text.strip()
     if not cleaned:
@@ -373,14 +399,14 @@ def start_generate_lite_voice_service(payload: GenerateLiteVoiceRequest) -> dict
         {
             "kind": "generate",
             "title": title,
-            "engine_id": spec["id"],
-            "engine_label": spec["short_label"],
+            "engine_id": model_info["id"],
+            "engine_label": model_info["short_label"],
             "voice": payload.voice,
-            "detail": f"Queued ({spec['short_label']} · {threads}T)...",
+            "detail": f"Queued ({model_info['short_label']} · {threads}T)...",
             "output_file": "",
         },
     )
-    job_queue.submit(_run_generate_job, job["job_id"], payload, spec, model_dir, base_dir, target_dir, threads, low_priority)
+    job_queue.submit(_run_generate_job, job["job_id"], payload, model_info, base_dir, target_dir, threads, low_priority)
     return job
 
 

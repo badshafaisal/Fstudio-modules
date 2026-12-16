@@ -2,11 +2,11 @@
   "schema_version": "fstudio.module.v1",
   "id": "voice",
   "name": "Voice Studio Pro (GPU)",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "category": "AI & Audio",
   "tagline": "Chatterbox AI voice generation & cloning (GPU, optional CPU switch)",
   "description": "Local Chatterbox Main 500M TTS with zero-shot voice cloning, smart sentence chunking, inline [pause Xs] timing, pitch-preserving speed control, and GPU/CPU quick switching for GPU PCs.",
-  "changelog": "Renamed to Voice Studio Pro (GPU) and added Auto/GPU/CPU dropdown switching with CPU thread cap and low-VRAM hint.",
+  "changelog": "Added ComfyUI-style installed-only model selector with Chatterbox Main (500M), Chatterbox Turbo (350M), and custom models.",
   "icon": "Mic",
   "accent": "text-accent",
   "order": 61,
@@ -47,6 +47,13 @@
       "size_mb": 3050,
       "required": false,
       "default_selected": true
+    },
+    {
+      "id": "voice/chatterbox-turbo",
+      "label": "Chatterbox Turbo (350M · Fast + Tags)",
+      "size_mb": 3100,
+      "required": false,
+      "default_selected": false
     }
   ],
   "db_tables": [],

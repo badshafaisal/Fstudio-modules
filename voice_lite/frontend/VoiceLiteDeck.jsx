@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react'
-import { AudioLines, Cpu, Download, Loader2, MemoryStick, Sparkles, Trash2 } from 'lucide-react'
+import { AudioLines, Box, Cpu, Download, Loader2, MemoryStick, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
 import {
   Alert,
   Badge,
@@ -22,11 +22,14 @@ export default function VoiceLiteDeck({
   onRefreshProjects,
   onReportJobs,
   onNotify,
+  onOpenManager,
   settingsVersion,
 }) {
   const textareaRef = useRef(null)
   const [activePlayJobId, setActivePlayJobId] = useState('')
   const [confirmUninstall, setConfirmUninstall] = useState(false)
+  const [showGetModels, setShowGetModels] = useState(false)
+  const [rescanning, setRescanning] = useState(false)
 
   const vl = useVoiceLite({
     currentProject,
@@ -71,10 +74,16 @@ export default function VoiceLiteDeck({
 
   const runtimeReady = Boolean(vl.status?.runtime_installed)
   const installJob = vl.status?.active_install_job || null
-  const activeDlJob = vl.selectedEngine ? vl.status?.active_download_jobs?.[vl.selectedEngine.id] || null : null
-  const modelReady = Boolean(vl.selectedEngine?.installed)
+  const activeDlMap = vl.status?.active_download_jobs || {}
+  const modelReady = Boolean(vl.selectedModel)
   const pauseChips = vl.status?.pause_tags || DEFAULT_PAUSE_CHIPS
   const durationHint = estimateSpeechDuration(vl.text, vl.speed)
+
+  const handleRescan = async () => {
+    setRescanning(true)
+    await vl.refresh()
+    setRescanning(false)
+  }
 
   return (
     <>
@@ -161,31 +170,85 @@ export default function VoiceLiteDeck({
                   </div>
                 )}
               </div>
+            ) : vl.installedModels.length === 0 ? (
+              <div className="rounded-[var(--radius-sm)] border border-line-subtle bg-panel p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="space-y-0.5 min-w-0">
+                    <p className="text-xs font-semibold text-ink">No CPU Voice Models Installed</p>
+                    <p className="text-[11px] text-ink-muted">
+                      Download a model below or drop any Kokoro / Piper <span className="font-mono">.onnx</span> folder into <span className="font-mono">models/voice/</span> and click Rescan.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <Button size="xs" variant="ghost" icon={RefreshCw} loading={rescanning} onClick={handleRescan}>
+                      Rescan
+                    </Button>
+                    {onOpenManager && (
+                      <Button size="xs" variant="secondary" icon={Box} onClick={() => onOpenManager('models')}>
+                        Model Manager
+                      </Button>
+                    )}
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {vl.engines.map((eng) => {
+                    const dl = activeDlMap[eng.id]
+                    return (
+                      <Button
+                        key={eng.id}
+                        size="xs"
+                        variant={eng.id === 'kokoro_v1' ? 'primary' : 'secondary'}
+                        icon={Download}
+                        loading={vl.busyAction === `dl:${eng.id}` || Boolean(dl)}
+                        onClick={() => vl.downloadModel(eng.id)}
+                      >
+                        {dl ? `${eng.short_label} ${Math.round(dl.percent || 0)}%` : `${eng.short_label} (~${eng.estimated_mb} MB)`}
+                      </Button>
+                    )
+                  })}
+                </div>
+              </div>
             ) : (
               <form onSubmit={vl.generate} className="space-y-2.5">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <div className="space-y-1">
-                    <label htmlFor="vl-engine" className="text-[11px] text-ink-2 font-medium block">
-                      CPU Engine
-                    </label>
+                    <div className="flex items-center justify-between gap-1">
+                      <label htmlFor="vl-engine" className="text-[11px] text-ink-2 font-medium">
+                        Installed Model ({vl.installedModels.length})
+                      </label>
+                      <div className="inline-flex items-center gap-0.5">
+                        <IconButton size="xs" variant="ghost" disabled={rescanning} onClick={handleRescan} title="Rescan models/voice/">
+                          <RefreshCw className={`w-3 h-3 ${rescanning ? 'animate-spin' : ''}`} />
+                        </IconButton>
+                        {vl.missingCatalogEngines.length > 0 && (
+                          <Button size="xs" variant="ghost" icon={Download} onClick={() => setShowGetModels((v) => !v)}>
+                            Get more
+                          </Button>
+                        )}
+                        {onOpenManager && (
+                          <IconButton size="xs" variant="ghost" onClick={() => onOpenManager('models')} title="Manage / delete models in Model Manager">
+                            <Box className="w-3 h-3 text-ink-muted" />
+                          </IconButton>
+                        )}
+                      </div>
+                    </div>
                     <Select
                       id="vl-engine"
                       size="sm"
-                      value={vl.engineId}
+                      value={vl.selectedModel?.id || ''}
                       onChange={(e) => vl.setEngineId(e.target.value)}
                       className="w-full"
                     >
-                      {vl.engines.map((eng) => (
-                        <option key={eng.id} value={eng.id}>
-                          {eng.installed ? '✓ ' : ''}
-                          {eng.label} · {eng.ram_hint}
+                      {vl.installedModels.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.label} · {m.ram_hint}
                         </option>
                       ))}
                     </Select>
                   </div>
 
                   <div className="space-y-1">
-                    <label htmlFor="vl-voice" className="text-[11px] text-ink-2 font-medium block">
+                    <label htmlFor="vl-voice" className="text-[11px] text-ink-2 font-medium block py-0.5">
                       Voice ({vl.voiceList.length})
                     </label>
                     <Select
@@ -208,26 +271,30 @@ export default function VoiceLiteDeck({
                   </div>
                 </div>
 
-                {vl.selectedEngine && !modelReady && (
-                  <div className="rounded-[var(--radius-xs)] border border-line-subtle bg-panel px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-[11px] text-ink-2 min-w-0">
-                      <strong className="text-ink">{vl.selectedEngine.short_label}</strong> model is not downloaded yet (~{vl.selectedEngine.estimated_mb} MB into <span className="font-mono">models/voice/</span>).
-                    </div>
-                    <Button
-                      size="xs"
-                      variant="primary"
-                      icon={Download}
-                      loading={vl.busyAction === `dl:${vl.selectedEngine.id}` || Boolean(activeDlJob)}
-                      onClick={() => vl.downloadModel(vl.selectedEngine.id)}
-                    >
-                      {activeDlJob ? `${Math.round(activeDlJob.percent || 0)}%` : 'Download Model'}
-                    </Button>
+                {showGetModels && vl.missingCatalogEngines.length > 0 && (
+                  <div className="rounded-[var(--radius-xs)] border border-line-subtle bg-panel px-2.5 py-2 flex flex-wrap items-center gap-1.5">
+                    <span className="text-[10px] text-ink-muted mr-1">Download extra:</span>
+                    {vl.missingCatalogEngines.map((eng) => {
+                      const dl = activeDlMap[eng.id]
+                      return (
+                        <Button
+                          key={eng.id}
+                          size="xs"
+                          variant="secondary"
+                          icon={Download}
+                          loading={vl.busyAction === `dl:${eng.id}` || Boolean(dl)}
+                          onClick={() => vl.downloadModel(eng.id)}
+                        >
+                          {dl ? `${Math.round(dl.percent || 0)}%` : `${eng.short_label} (~${eng.estimated_mb} MB)`}
+                        </Button>
+                      )
+                    })}
                   </div>
                 )}
 
-                {vl.selectedEngine?.low_ram_warning && (
+                {vl.selectedModel?.low_ram_warning && (
                   <Alert tone="warning" compact>
-                    {vl.selectedEngine.low_ram_warning}
+                    {vl.selectedModel.low_ram_warning}
                   </Alert>
                 )}
 

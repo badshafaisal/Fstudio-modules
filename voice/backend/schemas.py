@@ -21,3 +21,4 @@ class GenerateVoiceRequest(BaseModel):
     pause_ms: int = Field(450, ge=150, le=1200)
     speed: float = Field(0.95, ge=0.85, le=1.15)
     device: Literal["auto", "cuda", "cpu"] | None = None
+    model_id: str = ""

@@ -17,13 +17,27 @@ import sys
 import time
 
 MAIN_REPO_ID = "ResembleAI/chatterbox"
-# Exact 5 files loaded by ChatterboxTTS.from_local() (zero extra downloads)
+TURBO_REPO_ID = "ResembleAI/chatterbox-turbo"
+# Exact files loaded by ChatterboxTTS.from_local() / ChatterboxTurboTTS.from_local()
 MODEL_ALLOW_PATTERNS = [
     "ve.safetensors",
     "t3_cfg.safetensors",
     "s3gen.safetensors",
     "tokenizer.json",
     "conds.pt",
+]
+TURBO_ALLOW_PATTERNS = [
+    "ve.safetensors",
+    "t3_turbo_v1.safetensors",
+    "s3gen_meanflow.safetensors",
+    "conds.pt",
+    "*.json",
+    "*.txt",
+]
+TURBO_REQUIRED_FILES = [
+    "ve.safetensors",
+    "t3_turbo_v1.safetensors",
+    "s3gen_meanflow.safetensors",
 ]
 
 # Matches inline pause cues like [pause 0.5s], [pause 1s], [pause 1.2s], [pause 800ms]
@@ -168,46 +182,47 @@ def split_script_segments(
     return segments
 
 
-def download_main_weights(hf_token: str, prefer_local: bool = True) -> str:
+def download_weights(hf_token: str, prefer_local: bool = True, variant: str = "main") -> str:
     from huggingface_hub import snapshot_download
+
+    is_turbo = variant == "turbo"
+    repo_id = TURBO_REPO_ID if is_turbo else MAIN_REPO_ID
+    allow_patterns = TURBO_ALLOW_PATTERNS if is_turbo else MODEL_ALLOW_PATTERNS
+    req_files = TURBO_REQUIRED_FILES if is_turbo else MODEL_ALLOW_PATTERNS
+    label = "Chatterbox Turbo (350M)" if is_turbo else "Chatterbox Main (500M)"
 
     token_arg = hf_token.strip() if hf_token and hf_token.strip() else False
     target_env = os.environ.get("STUDIO_CHATTERBOX_DIR", "").strip()
     target_dir = Path(target_env) if target_env else None
 
-    # 1. Check portable ComfyUI-style models/voice/chatterbox-main/ FIRST (real files, no symlinks)
+    # 1. Check portable ComfyUI-style models/voice/<folder>/ FIRST (real files, no symlinks)
     if prefer_local and target_dir is not None and target_dir.is_dir():
-        if all((target_dir / fname).is_file() for fname in MODEL_ALLOW_PATTERNS):
-            emit("progress", stage="loading", percent=10.0, detail="Loaded Chatterbox Main from models/voice/")
+        if all((target_dir / fname).is_file() for fname in req_files):
+            emit("progress", stage="loading", percent=10.0, detail=f"Loaded {label} from models/voice/")
             return str(target_dir)
 
     # 2. Fallback: legacy HF hub cache (zero re-download before user migrates)
     if prefer_local:
         try:
             cached_dir = snapshot_download(
-                repo_id=MAIN_REPO_ID,
+                repo_id=repo_id,
                 local_files_only=True,
-                allow_patterns=MODEL_ALLOW_PATTERNS,
+                allow_patterns=allow_patterns,
             )
             cached_path = Path(cached_dir)
-            if all((cached_path / fname).is_file() for fname in MODEL_ALLOW_PATTERNS):
-                emit("progress", stage="loading", percent=10.0, detail="Loaded cached Chatterbox Main weights")
+            if all((cached_path / fname).is_file() for fname in req_files):
+                emit("progress", stage="loading", percent=10.0, detail=f"Loaded cached {label} weights")
                 return cached_dir
         except Exception:
             pass
 
-    # 3. Fresh download directly into portable models/voice/chatterbox-main/ as real files
-    emit(
-        "progress",
-        stage="downloading",
-        percent=10.0,
-        detail="Downloading Chatterbox Main 500M weights into models/voice/...",
-    )
+    # 3. Fresh download directly into portable models/voice/ as real files
+    emit("progress", stage="downloading", percent=10.0, detail=f"Downloading {label} weights into models/voice/...")
     try:
         dl_kwargs: dict = {
-            "repo_id": MAIN_REPO_ID,
+            "repo_id": repo_id,
             "token": token_arg,
-            "allow_patterns": MODEL_ALLOW_PATTERNS,
+            "allow_patterns": allow_patterns,
         }
         if target_dir is not None:
             target_dir.mkdir(parents=True, exist_ok=True)
@@ -217,11 +232,11 @@ def download_main_weights(hf_token: str, prefer_local: bool = True) -> str:
         msg = str(exc)
         if any(code in msg for code in ("401", "403", "GatedRepoError", "RepositoryNotFoundError", "token")):
             raise RuntimeError(
-                "Hugging Face access error for ResembleAI/chatterbox. "
-                "Add a free Read Token in Voice Studio -> Token Settings and retry."
+                f"Hugging Face access error for {repo_id}. "
+                "Add a free Read Token in Voice Studio Pro -> Token Settings and retry."
             ) from exc
         raise
-    emit("progress", stage="downloading", percent=100.0, detail="Chatterbox Main 500M model cached")
+    emit("progress", stage="downloading", percent=100.0, detail=f"{label} model cached")
     return local_dir
 
 
@@ -273,22 +288,33 @@ def run_generate(args: argparse.Namespace) -> None:
     if not segments_plan:
         raise RuntimeError("Input script is empty after cleanup.")
 
+    variant = "turbo" if (args.variant or "main").strip().lower() == "turbo" else "main"
+    variant_label = "Chatterbox Turbo (350M)" if variant == "turbo" else "Chatterbox Main (500M)"
+    explicit_dir = (args.model_dir or "").strip()
+
     model = None
     try:
-        emit("progress", stage="loading", percent=5.0, detail="Checking local Chatterbox Main cache...")
-        local_dir = download_main_weights(hf_token, prefer_local=True)
+        if explicit_dir and Path(explicit_dir).is_dir():
+            local_dir = explicit_dir
+        else:
+            emit("progress", stage="loading", percent=5.0, detail=f"Checking local {variant_label} cache...")
+            local_dir = download_weights(hf_token, prefer_local=True, variant=variant)
 
-        emit("progress", stage="loading", percent=14.0, detail=f"Loading Chatterbox Main (500M) onto {device_label}...")
-        if hasattr(ChatterboxTTS, "from_local"):
+        emit("progress", stage="loading", percent=14.0, detail=f"Loading {variant_label} onto {device_label}...")
+        if variant == "turbo":
+            from chatterbox.tts_turbo import ChatterboxTurboTTS
+
+            model = ChatterboxTurboTTS.from_local(local_dir, device=target_device)
+        elif hasattr(ChatterboxTTS, "from_local"):
             model = ChatterboxTTS.from_local(local_dir, device=target_device)
         else:
             model = ChatterboxTTS.from_pretrained(device=target_device)
 
         if use_cuda:
             vram_loaded_mb = round(torch.cuda.memory_allocated() / (1024 * 1024))
-            load_msg = f"Main 500M on GPU ({vram_loaded_mb} MB VRAM) · preparing voice..."
+            load_msg = f"{variant_label} on GPU ({vram_loaded_mb} MB VRAM) · preparing voice..."
         else:
-            load_msg = f"Main 500M on {device_label} · preparing voice..."
+            load_msg = f"{variant_label} on {device_label} · preparing voice..."
         emit("progress", stage="loading", percent=17.0, detail=load_msg)
 
         sample_rate = int(getattr(model, "sr", 24000))
@@ -312,16 +338,17 @@ def run_generate(args: argparse.Namespace) -> None:
 
         safe_temp = min(0.98, max(0.50, float(args.temperature)))
         optional_kwargs = {}
-        if "exaggeration" in gen_params:
-            optional_kwargs["exaggeration"] = exaggeration
-        if "cfg_weight" in gen_params:
-            optional_kwargs["cfg_weight"] = cfg_weight
+        if variant == "main":
+            if "exaggeration" in gen_params:
+                optional_kwargs["exaggeration"] = exaggeration
+            if "cfg_weight" in gen_params:
+                optional_kwargs["cfg_weight"] = cfg_weight
         if "temperature" in gen_params:
             optional_kwargs["temperature"] = safe_temp
         if "min_p" in gen_params:
-            optional_kwargs["min_p"] = 0.05
+            optional_kwargs["min_p"] = 0.05 if variant == "main" else 0.0
         if "top_p" in gen_params:
-            optional_kwargs["top_p"] = float(args.top_p)
+            optional_kwargs["top_p"] = float(args.top_p) if variant == "main" else min(0.98, max(0.80, float(args.top_p)))
         if "repetition_penalty" in gen_params:
             optional_kwargs["repetition_penalty"] = float(args.repetition_penalty)
         if ref_audio and not preconditioned and "audio_prompt_path" in gen_params:
@@ -417,12 +444,14 @@ def main() -> None:
     parser.add_argument("--device", choices=["auto", "cuda", "cpu"], default="auto")
     parser.add_argument("--threads", type=int, default=0)
     parser.add_argument("--low-priority", action="store_true")
+    parser.add_argument("--variant", choices=["main", "turbo"], default="main")
+    parser.add_argument("--model-dir", default="")
     args = parser.parse_args()
 
     try:
         if args.action == "download":
             hf_token = os.environ.get("HF_TOKEN", "").strip()
-            local_dir = download_main_weights(hf_token, prefer_local=False)
+            local_dir = download_weights(hf_token, prefer_local=False, variant=args.variant)
             emit("done", local_dir=local_dir)
         else:
             run_generate(args)

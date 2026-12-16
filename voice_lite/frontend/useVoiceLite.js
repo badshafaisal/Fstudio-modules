@@ -153,11 +153,27 @@ export function useVoiceLite({ currentProject, droppedFile, onRefreshProjects, o
   }, [hasActiveJob, loadStatusAndJobs])
 
   const engines = status?.engines || []
-  const selectedEngine = engines.find((e) => e.id === engineId) || engines[0] || null
-  const voiceList = useMemo(
-    () => (status?.voices && selectedEngine ? status.voices[selectedEngine.backend] || [] : []),
-    [status, selectedEngine]
+  const installedModels = useMemo(() => status?.installed_models || [], [status])
+  const missingCatalogEngines = useMemo(() => engines.filter((e) => !e.installed), [engines])
+  const selectedModel = useMemo(
+    () => installedModels.find((m) => m.id === engineId) || installedModels[0] || null,
+    [installedModels, engineId]
   )
+  useEffect(() => {
+    if (installedModels.length === 0) {
+      if (engineId) setEngineId('')
+    } else if (!installedModels.some((m) => m.id === engineId)) {
+      setEngineId(installedModels[0].id)
+    }
+  }, [installedModels, engineId])
+
+  const voiceList = useMemo(() => {
+    if (!status?.voices || !selectedModel) return []
+    if (selectedModel.backend === 'piper' && selectedModel.is_custom) {
+      return [{ id: selectedModel.default_voice, label: selectedModel.short_label, group: 'Custom' }]
+    }
+    return status.voices[selectedModel.backend] || []
+  }, [status, selectedModel])
   const groupedVoices = useMemo(() => {
     const groups = new Map()
     for (const v of voiceList) {
@@ -169,10 +185,10 @@ export function useVoiceLite({ currentProject, droppedFile, onRefreshProjects, o
   }, [voiceList])
 
   useEffect(() => {
-    if (selectedEngine && voiceList.length > 0 && !voiceList.some((v) => v.id === voiceId)) {
-      setVoiceId(selectedEngine.default_voice || voiceList[0].id)
+    if (selectedModel && voiceList.length > 0 && !voiceList.some((v) => v.id === voiceId)) {
+      setVoiceId(selectedModel.default_voice || voiceList[0].id)
     }
-  }, [selectedEngine, voiceList, voiceId])
+  }, [selectedModel, voiceList, voiceId])
 
   const runAction = async (key, fn) => {
     setBusyAction(key)
@@ -264,11 +280,12 @@ export function useVoiceLite({ currentProject, droppedFile, onRefreshProjects, o
 
   return {
     status, loading, jobs, error, busyAction, hasActiveJob, submitting,
-    engines, selectedEngine, voiceList, groupedVoices,
+    engines, installedModels, missingCatalogEngines, selectedModel, voiceList, groupedVoices,
     projectScripts, audioFolders,
     engineId, setEngineId, voiceId, setVoiceId, text, setText,
     selectedScriptPath, loadScriptFile, pauseMs, setPauseMs, speed, setSpeed,
     targetFolder, setTargetFolder, filename, setFilename, outputFormat, setOutputFormat,
+    refresh: loadStatusAndJobs,
     updateThreads, installRuntime, uninstallRuntime, downloadModel, generate, cancelJob, clearFinished,
   }
 }

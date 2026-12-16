@@ -22,6 +22,7 @@ from backend.app.shared.gpu_detect import (
     resolve_effective_threads,
 )
 from backend.app.shared.hardware_probe import probe_hardware
+from backend.app.shared.model_resolver import list_installed_chatterbox_models
 from .installer import (
     MAIN_REPO_ID,
     WORKER_SCRIPT,
@@ -40,10 +41,11 @@ MIN_REF_SECONDS = 2.5
 TURBO_MIN_REF_SECONDS = 5.2
 TARGET_EXTENDED_SECONDS = 6.0
 
-PAUSE_TAGS = [
-    "[pause 0.5s]",
-    "[pause 1s]",
-    "[pause 1.5s]",
+PAUSE_TAGS = ["[pause 0.5s]", "[pause 1s]", "[pause 1.5s]"]
+EXPRESSION_TAGS = ["[chuckle]", "[laugh]", "[sigh]", "[gasp]", "[cough]", "[clear throat]"]
+CATALOG_MODELS = [
+    {"id": "chatterbox-main", "variant": "main", "label": "Chatterbox Main (500M)", "size_mb": 3050},
+    {"id": "chatterbox-turbo", "variant": "turbo", "label": "Chatterbox Turbo (350M)", "size_mb": 3100},
 ]
 
 
@@ -67,6 +69,7 @@ def get_voice_status_service() -> dict:
         None,
     )
     compute = get_compute_preferences()
+    installed_models = list_installed_chatterbox_models()
     return {
         "gpu": gpu,
         "hardware": probe_hardware(),
@@ -74,13 +77,16 @@ def get_voice_status_service() -> dict:
         "effective_device": resolve_effective_device(),
         "effective_threads": resolve_effective_threads(compute["cpu_threads"]),
         "engine_installed": is_engine_installed(),
-        "model_cached": is_main_model_cached(),
+        "model_cached": len(installed_models) > 0,
+        "installed_models": installed_models,
+        "catalog_models": CATALOG_MODELS,
         "model_repo": MAIN_REPO_ID,
-        "model_label": "Chatterbox Main (500M)",
+        "model_label": installed_models[0]["label"] if installed_models else "Chatterbox",
         "disk_usage": get_disk_usage_mb(),
         "has_hf_token": bool(get_effective_hf_token()),
         "active_install_job": active_install,
         "pause_tags": PAUSE_TAGS,
+        "expression_tags": EXPRESSION_TAGS,
     }
 
 
@@ -132,31 +138,19 @@ def _require_eligible_gpu() -> dict:
     return gpu
 
 
-def start_install_engine_service() -> dict:
+def start_install_engine_service(model_id: str = "chatterbox-main") -> dict:
     gpu = _require_eligible_gpu()
-    existing = next(
-        (
-            j
-            for j in job_queue.list(VOICE_NAMESPACE)
-            if j.get("kind") == "install"
-            and j.get("status") in {"queued", "installing"}
-        ),
-        None,
-    )
+    variant = "turbo" if "turbo" in (model_id or "").lower() else "main"
+    v_label = "Chatterbox Turbo 350M" if variant == "turbo" else "Chatterbox Main 500M"
+    existing = next((j for j in job_queue.list(VOICE_NAMESPACE) if j.get("kind") == "install" and j.get("status") in {"queued", "installing"}), None)
     if existing:
         return existing
 
     job = job_queue.create(
         VOICE_NAMESPACE,
-        {
-            "kind": "install",
-            "title": "Install Chatterbox Main 500M (GPU)",
-            "stage": "queued",
-            "detail": f"Preparing isolated CUDA setup on {gpu['gpu_name']}...",
-            "output_file": "",
-        },
+        {"kind": "install", "title": f"Install {v_label} (GPU)", "stage": "queued", "detail": f"Preparing isolated CUDA setup on {gpu['gpu_name']}...", "output_file": ""},
     )
-    job_queue.submit(run_install_engine_job, job["job_id"], get_effective_hf_token())
+    job_queue.submit(run_install_engine_job, job["job_id"], get_effective_hf_token(), model_variant=variant)
     return job
 
 
@@ -348,6 +342,7 @@ def _run_generate_voice_job(
     target_dir: Path,
     ref_media: Path | None,
     hf_token: str,
+    selected_model: dict,
 ) -> None:
     tmp_dir = settings.resolved_cache_dir / "tmp" / f"voice_{job_id}"
     tmp_dir.mkdir(parents=True, exist_ok=True)
@@ -393,6 +388,7 @@ def _run_generate_voice_job(
             "--temperature", str(min(0.98, payload.temperature)), "--top-p", str(payload.top_p),
             "--repetition-penalty", str(payload.repetition_penalty), "--pause-ms", str(payload.pause_ms),
             "--device", eff_device, "--threads", str(eff_threads),
+            "--variant", str(selected_model["variant"]), "--model-dir", str(selected_model["path"]),
         ]
         if compute["low_priority_cpu"]:
             cmd.append("--low-priority")
@@ -526,6 +522,14 @@ def start_generate_voice_service(payload: GenerateVoiceRequest) -> dict:
             detail="Chatterbox Main Voice Engine is not installed yet. Click 'Auto-Install Engine (GPU)' first.",
         )
 
+    installed_models = list_installed_chatterbox_models()
+    if not installed_models:
+        raise HTTPException(status_code=400, detail="No Chatterbox model is installed. Download Main or Turbo first.")
+    req_mid = (payload.model_id or "").strip()
+    selected_model = next((m for m in installed_models if m["id"] == req_mid), None) if req_mid else installed_models[0]
+    if selected_model is None:
+        raise HTTPException(status_code=400, detail="Selected model is no longer installed. Please refresh and pick another model.")
+
     cleaned_text = payload.text.strip()
     if not cleaned_text:
         raise HTTPException(status_code=400, detail="Please enter text to generate speech.")
@@ -546,24 +550,9 @@ def start_generate_voice_service(payload: GenerateVoiceRequest) -> dict:
     preview_title = (payload.filename or "").strip() or cleaned_text[:44].replace("\n", " ")
     job = job_queue.create(
         VOICE_NAMESPACE,
-        {
-            "kind": "generate",
-            "title": preview_title,
-            "target_folder": target_dir.relative_to(base_dir).as_posix() if target_dir != base_dir else "",
-            "output_file": "",
-            "detail": "Queued for GPU voice synthesis...",
-            "cloned": ref_media is not None,
-        },
+        {"kind": "generate", "title": preview_title, "model_label": selected_model["label"], "target_folder": target_dir.relative_to(base_dir).as_posix() if target_dir != base_dir else "", "output_file": "", "detail": f"Queued ({selected_model['label']})...", "cloned": ref_media is not None},
     )
-    job_queue.submit(
-        _run_generate_voice_job,
-        job["job_id"],
-        payload,
-        base_dir,
-        target_dir,
-        ref_media,
-        get_effective_hf_token(),
-    )
+    job_queue.submit(_run_generate_voice_job, job["job_id"], payload, base_dir, target_dir, ref_media, get_effective_hf_token(), selected_model)
     return job
 
 
