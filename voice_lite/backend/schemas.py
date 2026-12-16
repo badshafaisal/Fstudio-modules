@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 class LiteVoiceSettingsRequest(BaseModel):
     cpu_threads: int | None = Field(None, ge=0, le=256)
     low_priority_cpu: bool | None = None
+    preferred_compute_device: Literal["auto", "cuda", "cpu"] | None = None
 
 
 class GenerateLiteVoiceRequest(BaseModel):
@@ -17,3 +18,4 @@ class GenerateLiteVoiceRequest(BaseModel):
     pause_ms: int = Field(420, ge=150, le=1200)
     speed: float = Field(0.98, ge=0.75, le=1.30)
     cpu_threads: int | None = Field(None, ge=0, le=256)
+    device: Literal["auto", "cuda", "cpu"] | None = None

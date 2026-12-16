@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react'
-import { AudioLines, Box, Cpu, Download, Loader2, MemoryStick, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
+import { AudioLines, Box, Cpu, Download, Loader2, MemoryStick, RefreshCw, Sparkles, Trash2, Zap } from 'lucide-react'
 import {
   Alert,
   Badge,
@@ -73,6 +73,9 @@ export default function VoiceLiteDeck({
   )
 
   const runtimeReady = Boolean(vl.status?.runtime_installed)
+  const gpuRuntimeReady = Boolean(vl.status?.gpu_runtime_installed)
+  const gpuEligible = Boolean(hw.gpu_eligible)
+  const effectiveDevice = vl.status?.effective_device || 'cpu'
   const installJob = vl.status?.active_install_job || null
   const activeDlMap = vl.status?.active_download_jobs || {}
   const modelReady = Boolean(vl.selectedModel)
@@ -89,35 +92,70 @@ export default function VoiceLiteDeck({
     <>
       <ToolDeckShell
         title="Voice Studio Lite"
-        subtitle="· CPU ONNX (Kokoro & Piper)"
+        subtitle="· ONNX (Kokoro & Piper)"
         icon={AudioLines}
         iconClassName="text-info"
         onClose={onClose}
         headerExtra={
           <>
-            {hw.ram_free_gb > 0 && (
-              <Badge tone="info" size="xs" mono className="hidden sm:inline-flex" title="Available system RAM">
-                <MemoryStick className="w-3 h-3" />
-                RAM {hw.ram_free_gb} GB free
-              </Badge>
-            )}
-            <div className="inline-flex items-center gap-1" title="CPU threads (synced with Preferences)">
-              <Cpu className="w-3 h-3 text-ink-muted hidden sm:block" />
+            {gpuEligible && runtimeReady && gpuRuntimeReady && (
               <Select
                 size="xs"
-                value={savedThreads}
-                onChange={(e) => vl.updateThreads(e.target.value)}
-                aria-label="CPU threads"
+                value={vl.deviceMode}
+                onChange={(e) => vl.updateDevice(e.target.value)}
+                title="Execution device (synced with Preferences & Voice Studio Pro)"
+                aria-label="Compute device"
               >
-                <option value={0}>Auto ({recThreads}T)</option>
-                {threadOptions.map((n) => (
-                  <option key={n} value={n}>
-                    {n} {n === 1 ? 'thread' : 'threads'}
-                    {n === cores ? ' (Max)' : ''}
-                  </option>
-                ))}
+                <option value="auto">Auto (GPU)</option>
+                <option value="cuda">GPU (CUDA)</option>
+                <option value="cpu">CPU</option>
               </Select>
-            </div>
+            )}
+            {gpuEligible && runtimeReady && !gpuRuntimeReady && (
+              <Button
+                size="xs"
+                variant="secondary"
+                icon={Zap}
+                iconClassName="text-info"
+                loading={vl.busyAction === 'enable_gpu' || Boolean(installJob)}
+                onClick={vl.enableGpu}
+                title="Upgrade runtime/venv-tts-cpu to onnxruntime-gpu for fast CUDA generation"
+              >
+                Enable GPU
+              </Button>
+            )}
+            {effectiveDevice === 'cuda' ? (
+              <Badge tone="info" size="xs" mono className="hidden sm:inline-flex" title={`ONNX CUDA on ${hw.gpu_name || 'NVIDIA GPU'}`}>
+                <Zap className="w-3 h-3" />
+                {hw.gpu_name || 'CUDA GPU'}
+              </Badge>
+            ) : (
+              <>
+                {hw.ram_free_gb > 0 && (
+                  <Badge tone="info" size="xs" mono className="hidden sm:inline-flex" title="Available system RAM">
+                    <MemoryStick className="w-3 h-3" />
+                    RAM {hw.ram_free_gb} GB free
+                  </Badge>
+                )}
+                <div className="inline-flex items-center gap-1" title="CPU threads (synced with Preferences)">
+                  <Cpu className="w-3 h-3 text-ink-muted hidden sm:block" />
+                  <Select
+                    size="xs"
+                    value={savedThreads}
+                    onChange={(e) => vl.updateThreads(e.target.value)}
+                    aria-label="CPU threads"
+                  >
+                    <option value={0}>Auto ({recThreads}T)</option>
+                    {threadOptions.map((n) => (
+                      <option key={n} value={n}>
+                        {n} {n === 1 ? 'thread' : 'threads'}
+                        {n === cores ? ' (Max)' : ''}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+              </>
+            )}
             {vl.status?.disk_usage?.total_mb > 0 && (
               <Badge tone="neutral" mono size="xs" title="runtime/venv-tts-cpu + downloaded Lite models">
                 {formatMb(vl.status.disk_usage.total_mb)}
@@ -148,20 +186,36 @@ export default function VoiceLiteDeck({
               <div className="rounded-[var(--radius-sm)] border border-line-subtle bg-panel p-3 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="space-y-0.5 min-w-0">
-                    <p className="text-xs font-semibold text-ink">Install CPU ONNX Runtime (~120 MB)</p>
+                    <p className="text-xs font-semibold text-ink">
+                      {gpuEligible ? 'Install ONNX Voice Runtime (GPU + CPU)' : 'Install CPU ONNX Runtime (~120 MB)'}
+                    </p>
                     <p className="text-[11px] text-ink-muted">
-                      Creates isolated <span className="font-mono">runtime/venv-tts-cpu/</span> (ONNX Runtime, Kokoro &amp; Piper — zero PyTorch, zero system installs).
+                      {gpuEligible
+                        ? `Creates isolated runtime/venv-tts-cpu/ with ONNX GPU (CUDA) for ${hw.gpu_name || 'your GPU'} + CPU fallback, Kokoro & Piper. Reuses Core CUDA libs.`
+                        : 'Creates isolated runtime/venv-tts-cpu/ (ONNX Runtime, Kokoro & Piper — zero PyTorch, zero system installs).'}
                     </p>
                   </div>
-                  <Button
-                    size="xs"
-                    variant="primary"
-                    icon={Download}
-                    loading={vl.busyAction === 'install' || Boolean(installJob)}
-                    onClick={vl.installRuntime}
-                  >
-                    {installJob ? 'Installing...' : 'Install Runtime'}
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <Button
+                      size="xs"
+                      variant="primary"
+                      icon={gpuEligible ? Zap : Download}
+                      loading={vl.busyAction === 'install' || Boolean(installJob)}
+                      onClick={() => vl.installRuntime(gpuEligible ? true : false)}
+                    >
+                      {installJob ? 'Installing...' : gpuEligible ? 'Install (GPU + CPU)' : 'Install Runtime'}
+                    </Button>
+                    {gpuEligible && !installJob && (
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        disabled={vl.busyAction === 'install'}
+                        onClick={() => vl.installRuntime(false)}
+                      >
+                        CPU Only (~120 MB)
+                      </Button>
+                    )}
+                  </div>
                 </div>
                 {installJob && (
                   <div className="space-y-1">

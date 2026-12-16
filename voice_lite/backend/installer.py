@@ -11,6 +11,7 @@ from backend.app.core.config import settings
 from backend.app.core.database import get_app_setting
 from backend.app.core.job_queue import job_queue, terminate_subprocess
 from backend.app.shared.ffmpeg_client import get_portable_env
+from backend.app.shared.gpu_detect import probe_nvidia_gpu
 from backend.app.shared.model_resolver import (
     ensure_model_category_dirs,
     get_category_dir,
@@ -29,6 +30,14 @@ LITE_PACKAGES = [
     "soundfile",
     "numpy",
 ]
+CUDA12_SUB_PACKAGES = [
+    ("cublas", "nvidia-cublas-cu12"),
+    ("cudnn", "nvidia-cudnn-cu12==9.*"),
+    ("cuda_runtime", "nvidia-cuda-runtime-cu12"),
+    ("cufft", "nvidia-cufft-cu12"),
+    ("curand", "nvidia-curand-cu12"),
+    ("nvjitlink", "nvidia-nvjitlink-cu12"),
+]
 
 
 def get_lite_venv_dir() -> Path:
@@ -45,6 +54,71 @@ def get_lite_marker_path() -> Path:
 
 def is_lite_runtime_installed() -> bool:
     return get_lite_python_bin().is_file() and get_lite_marker_path().is_file()
+
+
+def _site_packages_dir(venv_dir: Path) -> Path | None:
+    if os.name == "nt":
+        cand = venv_dir / "Lib" / "site-packages"
+        return cand if cand.is_dir() else None
+    lib_dir = venv_dir / "lib"
+    if lib_dir.is_dir():
+        for py_dir in sorted(lib_dir.glob("python3.*")):
+            cand = py_dir / "site-packages"
+            if cand.is_dir():
+                return cand
+    return None
+
+
+def _discover_cuda_lib_dirs() -> list[str]:
+    """Locate portable NVIDIA CUDA/cuDNN shared library folders in venv-tts-cpu and core venv."""
+    dirs: list[str] = []
+    seen: set[str] = set()
+    for venv_dir in (get_lite_venv_dir(), settings.resolved_runtime_dir / "venv"):
+        sp = _site_packages_dir(venv_dir)
+        nv = (sp / "nvidia") if sp else None
+        if not nv or not nv.is_dir():
+            continue
+        for sub in sorted(nv.iterdir(), key=lambda p: p.name):
+            if not sub.is_dir():
+                continue
+            for leaf in ("bin", "lib"):
+                cand = sub / leaf
+                if cand.is_dir():
+                    key = str(cand.resolve())
+                    if key not in seen:
+                        seen.add(key)
+                        dirs.append(str(cand))
+    return dirs
+
+
+def _missing_cuda12_packages() -> list[str]:
+    """Return only the CUDA 12 wheel packages not already provided by venv-tts-cpu or core venv."""
+    present: set[str] = set()
+    for venv_dir in (get_lite_venv_dir(), settings.resolved_runtime_dir / "venv"):
+        sp = _site_packages_dir(venv_dir)
+        nv = (sp / "nvidia") if sp else None
+        if not nv or not nv.is_dir():
+            continue
+        for sub_name, _ in CUDA12_SUB_PACKAGES:
+            sub = nv / sub_name
+            if (sub / "lib").is_dir() or (sub / "bin").is_dir():
+                present.add(sub_name)
+    return [pkg for sub_name, pkg in CUDA12_SUB_PACKAGES if sub_name not in present]
+
+
+def is_lite_gpu_runtime_installed() -> bool:
+    if not is_lite_runtime_installed():
+        return False
+    try:
+        data = json.loads(get_lite_marker_path().read_text(encoding="utf-8"))
+        if isinstance(data, dict) and "gpu_enabled" in data:
+            return bool(data["gpu_enabled"])
+    except Exception:
+        pass
+    sp = _site_packages_dir(get_lite_venv_dir())
+    if sp and any(sp.glob("onnxruntime_gpu*.dist-info")):
+        return True
+    return False
 
 
 def resolve_engine_model_dir(engine_id: str) -> Path | None:
@@ -107,6 +181,13 @@ def build_lite_env(proxy: str = "") -> dict[str, str]:
     env["UV_PYTHON_INSTALL_DIR"] = str(py_dir)
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
+    cuda_dirs = _discover_cuda_lib_dirs()
+    if cuda_dirs:
+        env["STUDIO_CUDA_LIB_DIRS"] = os.pathsep.join(cuda_dirs)
+        path_var = "PATH" if os.name == "nt" else "LD_LIBRARY_PATH"
+        existing = env.get(path_var, "")
+        joined = os.pathsep.join(cuda_dirs)
+        env[path_var] = f"{joined}{os.pathsep}{existing}" if existing else joined
     if proxy:
         env["HTTP_PROXY"] = proxy
         env["HTTPS_PROXY"] = proxy
@@ -154,17 +235,63 @@ def _run_step(
         job_queue.set_proc(job_id, None)
 
 
+def _install_onnx_gpu_overlay(job_id: str, uv_bin: Path, py_bin: Path, env: dict[str, str], start_pct: float, end_pct: float) -> bool:
+    """Swap CPU onnxruntime for onnxruntime-gpu + any missing CUDA 12 wheel libraries."""
+    span = max(5.0, end_pct - start_pct)
+    _run_step(
+        job_id,
+        [str(uv_bin), "pip", "uninstall", "--python", str(py_bin), "onnxruntime"],
+        env,
+        start_pct,
+        start_pct + span * 0.15,
+        "Replacing CPU ONNX Runtime with GPU build...",
+    )
+    gpu_pkgs = ["onnxruntime-gpu", *_missing_cuda12_packages()]
+    rc, out = _run_step(
+        job_id,
+        [str(uv_bin), "pip", "install", "--no-cache", "--python", str(py_bin), *gpu_pkgs],
+        env,
+        start_pct + span * 0.16,
+        end_pct - span * 0.15,
+        f"Installing ONNX Runtime GPU ({len(gpu_pkgs)} package(s))...",
+    )
+    if rc != 0:
+        raise RuntimeError(f"ONNX Runtime GPU install failed: {out}")
+
+    verify_env = build_lite_env(env.get("HTTPS_PROXY", ""))
+    rc, out = _run_step(
+        job_id,
+        [
+            str(py_bin),
+            "-c",
+            "import onnxruntime as ort; prov = ort.get_available_providers(); print('PROVIDERS', prov); assert 'CUDAExecutionProvider' in prov, f'Missing CUDAExecutionProvider: {prov}'",
+        ],
+        verify_env,
+        end_pct - span * 0.12,
+        end_pct,
+        "Verifying ONNX CUDAExecutionProvider...",
+    )
+    if rc != 0:
+        raise RuntimeError(f"ONNX GPU verification failed: {out}")
+    return True
+
+
 def run_install_lite_runtime_job(
     job_id: str,
     *,
     proxy: str = "",
+    enable_gpu: bool | None = None,
     manage_job_state: bool = True,
 ) -> None:
-    """Create relocatable runtime/venv-tts-cpu/ with ONNX Runtime, Kokoro, and Piper."""
+    """Create relocatable runtime/venv-tts-cpu/ with ONNX Runtime (GPU on CUDA PCs or CPU-only), Kokoro & Piper."""
     try:
+        want_gpu = bool(probe_nvidia_gpu().get("eligible")) if enable_gpu is None else bool(enable_gpu and probe_nvidia_gpu().get("eligible"))
         if is_lite_runtime_installed():
+            if want_gpu and not is_lite_gpu_runtime_installed():
+                run_enable_lite_gpu_job(job_id, proxy=proxy, manage_job_state=manage_job_state)
+                return
             if manage_job_state:
-                job_queue.update(job_id, status="completed", percent=100.0, detail="Voice Lite CPU runtime is ready!")
+                job_queue.update(job_id, status="completed", percent=100.0, detail="Voice Lite runtime is ready!")
             return
 
         uv_bin = settings.uv_bin
@@ -191,12 +318,13 @@ def run_install_lite_runtime_job(
                 ],
                 env,
                 6.0,
-                20.0,
-                "Creating isolated CPU voice environment (runtime/venv-tts-cpu)...",
+                16.0,
+                "Creating isolated voice environment (runtime/venv-tts-cpu)...",
             )
             if rc != 0:
                 raise RuntimeError(f"Failed to create runtime/{VENV_NAME}: {out}")
 
+        base_end = 56.0 if want_gpu else 84.0
         rc, out = _run_step(
             job_id,
             [
@@ -209,22 +337,38 @@ def run_install_lite_runtime_job(
                 *LITE_PACKAGES,
             ],
             env,
-            22.0,
-            84.0,
+            18.0,
+            base_end,
             "Installing ONNX Runtime, Kokoro & Piper (~120 MB)...",
         )
         if rc != 0:
             raise RuntimeError(f"Voice Lite package install failed: {out}")
 
+        gpu_enabled = False
+        if want_gpu:
+            try:
+                gpu_enabled = _install_onnx_gpu_overlay(job_id, uv_bin, py_bin, env, 58.0, 88.0)
+            except Exception:
+                # Re-ensure CPU onnxruntime if GPU wheel install failed mid-way
+                _run_step(
+                    job_id,
+                    [str(uv_bin), "pip", "install", "--no-cache", "--python", str(py_bin), "onnxruntime"],
+                    env,
+                    80.0,
+                    86.0,
+                    "GPU overlay failed — keeping CPU ONNX Runtime...",
+                )
+                gpu_enabled = False
+
         verify_code = (
             "import onnxruntime, numpy, soundfile, kokoro_onnx; "
-            "print('OK', onnxruntime.__version__)"
+            "print('OK', onnxruntime.__version__, onnxruntime.get_available_providers())"
         )
         rc, out = _run_step(
             job_id,
             [str(py_bin), "-c", verify_code],
-            env,
-            86.0,
+            build_lite_env(eff_proxy),
+            89.0,
             96.0,
             "Verifying ONNX & Kokoro imports...",
         )
@@ -233,13 +377,15 @@ def run_install_lite_runtime_job(
 
         marker = {
             "engine": "voice-lite-onnx",
+            "gpu_enabled": gpu_enabled,
             "installed_at": time.time(),
-            "packages": LITE_PACKAGES,
+            "packages": [*LITE_PACKAGES, *(["onnxruntime-gpu"] if gpu_enabled else [])],
         }
         get_lite_marker_path().write_text(json.dumps(marker, indent=2), encoding="utf-8")
 
         if manage_job_state:
-            job_queue.update(job_id, status="completed", percent=100.0, detail="Voice Lite CPU runtime is ready!")
+            lbl = "GPU + CPU" if gpu_enabled else "CPU"
+            job_queue.update(job_id, status="completed", percent=100.0, detail=f"Voice Lite ({lbl}) runtime is ready!")
     except Exception as exc:
         if not manage_job_state:
             raise
@@ -247,6 +393,42 @@ def run_install_lite_runtime_job(
             job_queue.update(job_id, status="cancelled", detail="Installation cancelled.")
         else:
             job_queue.update(job_id, status="error", error=str(exc), detail="Installation failed.")
+    finally:
+        if manage_job_state:
+            job_queue.finish_cleanup(job_id)
+
+
+def run_enable_lite_gpu_job(job_id: str, *, proxy: str = "", manage_job_state: bool = True) -> None:
+    """Upgrade an existing CPU-only venv-tts-cpu to onnxruntime-gpu (keeps all models intact)."""
+    try:
+        gpu = probe_nvidia_gpu()
+        if not gpu.get("eligible"):
+            raise RuntimeError(gpu.get("message") or "No active NVIDIA CUDA GPU detected.")
+        if not is_lite_runtime_installed():
+            raise RuntimeError("Install Voice Lite runtime first.")
+        uv_bin = settings.uv_bin
+        if not uv_bin.is_file():
+            raise RuntimeError("Portable uv binary not found in runtime/bin.")
+        eff_proxy = _resolve_proxy(proxy)
+        env = build_lite_env(eff_proxy)
+        _install_onnx_gpu_overlay(job_id, uv_bin, get_lite_python_bin(), env, 8.0, 96.0)
+        marker_path = get_lite_marker_path()
+        try:
+            data = json.loads(marker_path.read_text(encoding="utf-8"))
+        except Exception:
+            data = {"engine": "voice-lite-onnx"}
+        data["gpu_enabled"] = True
+        data["gpu_enabled_at"] = time.time()
+        marker_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        if manage_job_state:
+            job_queue.update(job_id, status="completed", percent=100.0, detail="ONNX GPU acceleration enabled!")
+    except Exception as exc:
+        if not manage_job_state:
+            raise
+        if job_queue.is_cancelled(job_id):
+            job_queue.update(job_id, status="cancelled", detail="Cancelled")
+        else:
+            job_queue.update(job_id, status="error", error=str(exc), detail="GPU enable failed")
     finally:
         if manage_job_state:
             job_queue.finish_cleanup(job_id)

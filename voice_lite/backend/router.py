@@ -1,4 +1,4 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 from .schemas import GenerateLiteVoiceRequest, LiteVoiceSettingsRequest
 from .service import (
     cancel_lite_job_service,
@@ -6,6 +6,7 @@ from .service import (
     get_lite_status_service,
     list_lite_jobs_service,
     start_download_lite_model_service,
+    start_enable_lite_gpu_service,
     start_generate_lite_voice_service,
     start_install_lite_runtime_service,
     uninstall_lite_runtime_service,
@@ -26,8 +27,13 @@ def update_lite_settings(payload: LiteVoiceSettingsRequest) -> dict:
 
 
 @router.post("/install-runtime")
-def install_lite_runtime() -> dict:
-    return start_install_lite_runtime_service()
+def install_lite_runtime(enable_gpu: bool | None = Query(None)) -> dict:
+    return start_install_lite_runtime_service(enable_gpu=enable_gpu)
+
+
+@router.post("/enable-gpu")
+def enable_lite_gpu() -> dict:
+    return start_enable_lite_gpu_service()
 
 
 @router.delete("/uninstall-runtime")

@@ -74,6 +74,7 @@ export function useVoiceLite({ currentProject, droppedFile, onRefreshProjects, o
   const [targetFolder, setTargetFolder] = useState('')
   const [filename, setFilename] = useState('')
   const [outputFormat, setOutputFormat] = useState('wav')
+  const [deviceMode, setDeviceMode] = useState('auto')
   const [submitting, setSubmitting] = useState(false)
 
   const allFiles = useMemo(() => collectAllFiles(currentProject), [currentProject])
@@ -113,6 +114,9 @@ export function useVoiceLite({ currentProject, droppedFile, onRefreshProjects, o
       const jData = await jRes.json().catch(() => ({}))
       if (!sRes.ok) throw new Error(sData.detail || 'Failed to load Voice Lite status')
       setStatus(sData)
+      if (sData?.compute?.preferred_compute_device) {
+        setDeviceMode(sData.compute.preferred_compute_device)
+      }
 
       const list = Array.isArray(jData.jobs) ? jData.jobs : []
       setJobs(list)
@@ -213,11 +217,31 @@ export function useVoiceLite({ currentProject, droppedFile, onRefreshProjects, o
       if (!res.ok) throw new Error('Could not update CPU threads')
     })
 
-  const installRuntime = () =>
+  const updateDevice = (nextDev) => {
+    setDeviceMode(nextDev)
+    return runAction('device', async () => {
+      const res = await fetch(`${API_URL}/api/voice-lite/settings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ preferred_compute_device: nextDev }),
+      })
+      if (!res.ok) throw new Error('Could not update compute device')
+    })
+  }
+
+  const installRuntime = (enableGpuFlag = null) =>
     runAction('install', async () => {
-      const res = await fetch(`${API_URL}/api/voice-lite/install-runtime`, { method: 'POST' })
+      const qs = typeof enableGpuFlag === 'boolean' ? `?enable_gpu=${enableGpuFlag}` : ''
+      const res = await fetch(`${API_URL}/api/voice-lite/install-runtime${qs}`, { method: 'POST' })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(data.detail || 'Could not start runtime install')
+    })
+
+  const enableGpu = () =>
+    runAction('enable_gpu', async () => {
+      const res = await fetch(`${API_URL}/api/voice-lite/enable-gpu`, { method: 'POST' })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.detail || 'Could not enable GPU runtime')
     })
 
   const uninstallRuntime = () =>
@@ -256,6 +280,7 @@ export function useVoiceLite({ currentProject, droppedFile, onRefreshProjects, o
           output_format: outputFormat,
           pause_ms: pauseMs,
           speed,
+          device: status?.gpu_runtime_installed ? deviceMode : 'cpu',
         }),
       })
       const data = await res.json().catch(() => ({}))
@@ -285,6 +310,7 @@ export function useVoiceLite({ currentProject, droppedFile, onRefreshProjects, o
     engineId, setEngineId, voiceId, setVoiceId, text, setText,
     selectedScriptPath, loadScriptFile, pauseMs, setPauseMs, speed, setSpeed,
     targetFolder, setTargetFolder, filename, setFilename, outputFormat, setOutputFormat,
+    deviceMode, updateDevice, enableGpu,
     refresh: loadStatusAndJobs,
     updateThreads, installRuntime, uninstallRuntime, downloadModel, generate, cancelJob, clearFinished,
   }

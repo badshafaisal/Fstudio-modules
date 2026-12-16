@@ -15,7 +15,12 @@ from backend.app.shared.ffmpeg_client import (
     resolve_ffmpeg_exe,
 )
 from backend.app.shared.file_helpers import unique_dest_path
-from backend.app.shared.gpu_detect import get_compute_preferences, resolve_effective_threads
+from backend.app.shared.gpu_detect import (
+    get_compute_preferences,
+    probe_nvidia_gpu,
+    resolve_effective_device,
+    resolve_effective_threads,
+)
 from backend.app.shared.hardware_probe import get_cpu_cores, probe_hardware
 from backend.app.shared.model_resolver import list_installed_custom_onnx_voice_models
 from .installer import (
@@ -23,9 +28,11 @@ from .installer import (
     build_lite_env,
     get_lite_disk_usage_mb,
     get_lite_python_bin,
+    is_lite_gpu_runtime_installed,
     is_lite_runtime_installed,
     resolve_engine_model_dir,
     run_download_engine_model_job,
+    run_enable_lite_gpu_job,
     run_install_lite_runtime_job,
     uninstall_lite_runtime,
 )
@@ -113,11 +120,15 @@ def get_lite_status_service() -> dict[str, Any]:
     for cm in list_installed_custom_onnx_voice_models(known_folders):
         installed_models.append({**cm, "low_ram_warning": ""})
 
+    gpu_rt = is_lite_gpu_runtime_installed()
+    eff_dev = resolve_effective_device() if gpu_rt else "cpu"
     return {
         "hardware": hw,
         "compute": compute,
+        "effective_device": eff_dev,
         "effective_threads": resolve_effective_threads(compute["cpu_threads"]),
         "runtime_installed": is_lite_runtime_installed(),
+        "gpu_runtime_installed": gpu_rt,
         "engines": engines_out,
         "installed_models": installed_models,
         "voices": {"kokoro": KOKORO_VOICES, "piper": PIPER_VOICES},
@@ -134,14 +145,44 @@ def update_lite_settings_service(payload: LiteVoiceSettingsRequest) -> dict[str,
         set_app_setting("cpu_threads", str(max(0, min(cores, int(payload.cpu_threads)))))
     if payload.low_priority_cpu is not None:
         set_app_setting("low_priority_cpu", "1" if payload.low_priority_cpu else "0")
+    if payload.preferred_compute_device is not None:
+        set_app_setting("preferred_compute_device", payload.preferred_compute_device)
     compute = get_compute_preferences()
+    gpu_rt = is_lite_gpu_runtime_installed()
     return {
         "compute": compute,
+        "effective_device": resolve_effective_device() if gpu_rt else "cpu",
         "effective_threads": resolve_effective_threads(compute["cpu_threads"]),
     }
 
 
-def start_install_lite_runtime_service() -> dict[str, Any]:
+def start_install_lite_runtime_service(enable_gpu: bool | None = None) -> dict[str, Any]:
+    existing = next(
+        (j for j in job_queue.list(VOICE_LITE_NAMESPACE) if j.get("kind") == "install" and j.get("status") in _ACTIVE_STATES),
+        None,
+    )
+    if existing:
+        return existing
+    want_gpu = bool(probe_nvidia_gpu().get("eligible")) if enable_gpu is None else bool(enable_gpu and probe_nvidia_gpu().get("eligible"))
+    job = job_queue.create(
+        VOICE_LITE_NAMESPACE,
+        {
+            "kind": "install",
+            "title": f"Install Voice Lite Runtime ({'GPU + CPU' if want_gpu else 'CPU'})",
+            "detail": "Preparing isolated runtime/venv-tts-cpu...",
+            "output_file": "",
+        },
+    )
+    job_queue.submit(run_install_lite_runtime_job, job["job_id"], enable_gpu=enable_gpu)
+    return job
+
+
+def start_enable_lite_gpu_service() -> dict[str, Any]:
+    gpu = probe_nvidia_gpu()
+    if not gpu.get("eligible"):
+        raise HTTPException(status_code=400, detail=gpu.get("message") or "No active NVIDIA CUDA GPU detected.")
+    if not is_lite_runtime_installed():
+        raise HTTPException(status_code=400, detail="Install Voice Lite runtime first.")
     existing = next(
         (j for j in job_queue.list(VOICE_LITE_NAMESPACE) if j.get("kind") == "install" and j.get("status") in _ACTIVE_STATES),
         None,
@@ -152,12 +193,12 @@ def start_install_lite_runtime_service() -> dict[str, Any]:
         VOICE_LITE_NAMESPACE,
         {
             "kind": "install",
-            "title": "Install Voice Lite CPU Runtime",
-            "detail": "Preparing isolated runtime/venv-tts-cpu...",
+            "title": "Enable ONNX GPU Acceleration",
+            "detail": f"Upgrading runtime/venv-tts-cpu for {gpu.get('gpu_name') or 'NVIDIA GPU'}...",
             "output_file": "",
         },
     )
-    job_queue.submit(run_install_lite_runtime_job, job["job_id"])
+    job_queue.submit(run_enable_lite_gpu_job, job["job_id"])
     return job
 
 
@@ -230,6 +271,7 @@ def _run_generate_job(
     target_dir: Path,
     threads: int,
     low_priority: bool,
+    req_device: str,
 ) -> None:
     tmp_dir = settings.resolved_cache_dir / "tmp" / f"voice_lite_{job_id}"
     tmp_dir.mkdir(parents=True, exist_ok=True)
@@ -269,6 +311,8 @@ def _run_generate_job(
             str(payload.speed),
             "--threads",
             str(threads),
+            "--device",
+            req_device,
         ]
         if backend == "kokoro" and model_info.get("voices_file_path"):
             cmd.extend(["--voices-file", str(model_info["voices_file_path"])])
@@ -277,11 +321,12 @@ def _run_generate_job(
         if low_priority:
             cmd.append("--low-priority")
 
-        job_queue.update(job_id, status="queued", percent=4.0, detail="Waiting for CPU slot...")
+        slot_label = "GPU" if req_device == "cuda" else f"CPU ({threads}T)"
+        job_queue.update(job_id, status="queued", percent=4.0, detail=f"Waiting for {slot_label} slot...")
         with _CPU_VOICE_LOCK:
             if job_queue.is_cancelled(job_id):
                 return
-            job_queue.update(job_id, status="loading", percent=6.0, detail=f"Starting CPU worker ({threads} threads)...")
+            job_queue.update(job_id, status="loading", percent=6.0, detail=f"Starting ONNX worker ({slot_label})...")
             proc = subprocess.Popen(
                 cmd,
                 stdout=subprocess.PIPE,
@@ -296,6 +341,7 @@ def _run_generate_job(
             tail: list[str] = []
             duration_sec = 0.0
             elapsed_sec = 0.0
+            used_device = req_device
             try:
                 assert proc.stdout is not None
                 for raw in proc.stdout:
@@ -320,6 +366,7 @@ def _run_generate_job(
                             if et == "done":
                                 duration_sec = float(ev.get("duration", 0.0))
                                 elapsed_sec = float(ev.get("elapsed_sec", 0.0))
+                                used_device = str(ev.get("device") or req_device)
                                 continue
                             if et == "error":
                                 worker_error = str(ev.get("message", "Generation failed."))
@@ -352,7 +399,8 @@ def _run_generate_job(
         rel_out = dest_file.relative_to(base_dir).as_posix()
         summary = f"Saved {final_dur:.1f}s" if final_dur else "Saved"
         if elapsed_sec:
-            summary = f"{summary} in {elapsed_sec:.1f}s (CPU · {threads}T)"
+            tag = "GPU" if used_device == "cuda" else f"CPU · {threads}T"
+            summary = f"{summary} in {elapsed_sec:.1f}s ({tag})"
         job_queue.update(
             job_id,
             status="completed",
@@ -392,6 +440,21 @@ def start_generate_lite_voice_service(payload: GenerateLiteVoiceRequest) -> dict
     compute = get_compute_preferences()
     threads = resolve_effective_threads(payload.cpu_threads)
     low_priority = bool(compute["low_priority_cpu"])
+    gpu_rt = is_lite_gpu_runtime_installed()
+    gpu_ok = bool(probe_nvidia_gpu().get("eligible"))
+    req_choice = (payload.device or compute["preferred_compute_device"] or "auto").strip().lower()
+    if req_choice == "cuda" and (not gpu_ok or not gpu_rt):
+        raise HTTPException(
+            status_code=400,
+            detail="GPU ONNX runtime is not active. Click 'Enable GPU' in Voice Studio Lite or switch to CPU.",
+        )
+    if not gpu_rt or not gpu_ok or req_choice == "cpu":
+        req_device = "cpu"
+    elif req_choice == "auto":
+        req_device = "auto"
+    else:
+        req_device = "cuda"
+    queue_tag = "GPU" if req_device in {"cuda", "auto"} else f"{threads}T"
     title = (payload.filename or "").strip() or cleaned[:44].replace("\n", " ")
 
     job = job_queue.create(
@@ -402,11 +465,11 @@ def start_generate_lite_voice_service(payload: GenerateLiteVoiceRequest) -> dict
             "engine_id": model_info["id"],
             "engine_label": model_info["short_label"],
             "voice": payload.voice,
-            "detail": f"Queued ({model_info['short_label']} · {threads}T)...",
+            "detail": f"Queued ({model_info['short_label']} · {queue_tag})...",
             "output_file": "",
         },
     )
-    job_queue.submit(_run_generate_job, job["job_id"], payload, model_info, base_dir, target_dir, threads, low_priority)
+    job_queue.submit(_run_generate_job, job["job_id"], payload, model_info, base_dir, target_dir, threads, low_priority, req_device)
     return job
 
 

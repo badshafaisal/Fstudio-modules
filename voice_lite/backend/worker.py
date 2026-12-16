@@ -183,7 +183,23 @@ def _configure_bundled_espeak() -> tuple[str | None, str | None]:
     return lib_path, data_path
 
 
-def _load_kokoro(model_path: str, voices_path: str, threads: int):
+def _prepare_cuda_dlls(ort) -> None:
+    if os.name == "nt" and hasattr(os, "add_dll_directory"):
+        raw = os.environ.get("STUDIO_CUDA_LIB_DIRS", "")
+        for part in raw.split(os.pathsep):
+            if part and Path(part).is_dir():
+                try:
+                    os.add_dll_directory(part)
+                except OSError:
+                    pass
+    if hasattr(ort, "preload_dlls"):
+        try:
+            ort.preload_dlls(cuda=True, cudnn=True, msvc=(os.name == "nt"))
+        except Exception:
+            pass
+
+
+def _load_kokoro(model_path: str, voices_path: str, threads: int, req_device: str):
     import onnxruntime as ort
     from kokoro_onnx import Kokoro
 
@@ -204,24 +220,64 @@ def _load_kokoro(model_path: str, voices_path: str, threads: int):
         except Exception:
             espeak_cfg = None
 
+    avail = list(ort.get_available_providers())
+    has_cuda = "CUDAExecutionProvider" in avail
+    want_cuda = req_device == "cuda" or (req_device == "auto" and has_cuda)
+    if req_device == "cuda" and not has_cuda:
+        raise RuntimeError(
+            "GPU ONNX runtime (CUDAExecutionProvider) is not installed. Click 'Enable GPU' in Voice Studio Lite or switch to CPU."
+        )
+
     sess_opts = ort.SessionOptions()
     sess_opts.intra_op_num_threads = max(1, int(threads))
     sess_opts.inter_op_num_threads = 1
     sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
 
+    actual_device = "cpu"
     if hasattr(Kokoro, "from_session"):
-        session = ort.InferenceSession(model_path, providers=["CPUExecutionProvider"], sess_options=sess_opts)
+        session = None
+        if want_cuda:
+            _prepare_cuda_dlls(ort)
+            try:
+                session = ort.InferenceSession(
+                    model_path,
+                    providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
+                    sess_options=sess_opts,
+                )
+                active_provs = list(session.get_providers())
+                if "CUDAExecutionProvider" in active_provs:
+                    actual_device = "cuda"
+                elif req_device == "cuda":
+                    raise RuntimeError("ONNX CUDAExecutionProvider failed to initialize (check CUDA/cuDNN drivers or switch to CPU).")
+                else:
+                    emit("progress", stage="loading", percent=13.0, detail="CUDA unavailable — falling back to CPU ONNX...")
+            except Exception as exc:
+                if req_device == "cuda":
+                    raise RuntimeError(f"CUDA initialization failed: {exc}") from exc
+                emit("progress", stage="loading", percent=13.0, detail="CUDA init failed — falling back to CPU ONNX...")
+                session = None
+
+        if session is None:
+            session = ort.InferenceSession(model_path, providers=["CPUExecutionProvider"], sess_options=sess_opts)
+            actual_device = "cpu"
+
         sig = set(inspect.signature(Kokoro.from_session).parameters.keys())
         kw: dict = {}
         if espeak_cfg is not None and "espeak_config" in sig:
             kw["espeak_config"] = espeak_cfg
-        return Kokoro.from_session(session, voices_path, **kw)
+        return Kokoro.from_session(session, voices_path, **kw), actual_device
 
+    if want_cuda:
+        _prepare_cuda_dlls(ort)
+        os.environ["ONNX_PROVIDER"] = "CUDAExecutionProvider"
+        actual_device = "cuda" if has_cuda else "cpu"
+    else:
+        os.environ["ONNX_PROVIDER"] = "CPUExecutionProvider"
     sig = set(inspect.signature(Kokoro.__init__).parameters.keys())
     kw = {}
     if espeak_cfg is not None and "espeak_config" in sig:
         kw["espeak_config"] = espeak_cfg
-    return Kokoro(model_path, voices_path, **kw)
+    return Kokoro(model_path, voices_path, **kw), actual_device
 
 
 def _synth_piper_chunk(voice, text: str, speed: float, np_mod):
@@ -284,17 +340,25 @@ def run_generate(args: argparse.Namespace) -> None:
         raise RuntimeError("Input script is empty after cleanup.")
 
     backend = args.backend
+    req_device = (args.device or "auto").strip().lower()
     threads = max(1, int(args.threads))
     speed = float(args.speed)
     model = None
     sample_rate = 24000
+    actual_device = "cpu"
 
     try:
         if backend == "kokoro":
-            emit("progress", stage="loading", percent=10.0, detail=f"Loading Kokoro ONNX ({threads} CPU threads)...")
-            model = _load_kokoro(args.model_file, args.voices_file, threads)
+            emit("progress", stage="loading", percent=10.0, detail=f"Loading Kokoro ONNX ({req_device.upper()})...")
+            model, actual_device = _load_kokoro(args.model_file, args.voices_file, threads, req_device)
         else:
-            emit("progress", stage="loading", percent=10.0, detail=f"Loading Piper ONNX ({threads} CPU threads)...")
+            import onnxruntime as ort
+
+            has_cuda = "CUDAExecutionProvider" in list(ort.get_available_providers())
+            want_cuda = req_device == "cuda" or (req_device == "auto" and has_cuda)
+            if req_device == "cuda" and not has_cuda:
+                raise RuntimeError("GPU ONNX runtime is not installed. Click 'Enable GPU' or switch to CPU.")
+            emit("progress", stage="loading", percent=10.0, detail=f"Loading Piper ONNX ({'GPU' if want_cuda else f'CPU · {threads}T'})...")
             try:
                 from piper import PiperVoice
             except ImportError:
@@ -302,11 +366,25 @@ def run_generate(args: argparse.Namespace) -> None:
 
             cfg_path = args.config_file or f"{args.model_file}.json"
             load_sig = set(inspect.signature(PiperVoice.load).parameters.keys())
+            load_kw: dict = {}
             if "config_path" in load_sig and Path(cfg_path).is_file():
-                model = PiperVoice.load(args.model_file, config_path=cfg_path)
+                load_kw["config_path"] = cfg_path
+            if want_cuda and "use_cuda" in load_sig:
+                _prepare_cuda_dlls(ort)
+                try:
+                    model = PiperVoice.load(args.model_file, use_cuda=True, **load_kw)
+                    actual_device = "cuda"
+                except Exception as exc:
+                    if req_device == "cuda":
+                        raise RuntimeError(f"Piper CUDA init failed: {exc}") from exc
+                    emit("progress", stage="loading", percent=13.0, detail="Piper CUDA init failed — falling back to CPU...")
+                    model = PiperVoice.load(args.model_file, use_cuda=False, **load_kw)
+                    actual_device = "cpu"
             else:
-                model = PiperVoice.load(args.model_file)
+                model = PiperVoice.load(args.model_file, **load_kw)
+                actual_device = "cpu"
 
+        dev_label = "GPU" if actual_device == "cuda" else f"CPU · {threads}T"
         audio_parts: list[np.ndarray] = []
         total = len(segments)
         for idx, seg in enumerate(segments, start=1):
@@ -315,7 +393,7 @@ def run_generate(args: argparse.Namespace) -> None:
                 "progress",
                 stage="generating",
                 percent=round(pct, 1),
-                detail=f"Chunk {idx}/{total} · Synthesizing on CPU...",
+                detail=f"Chunk {idx}/{total} · Synthesizing ({dev_label})...",
                 chunk_index=idx,
                 chunk_total=total,
             )
@@ -366,6 +444,7 @@ def run_generate(args: argparse.Namespace) -> None:
             chunks=total,
             elapsed_sec=elapsed_sec,
             threads=threads,
+            device=actual_device,
         )
     finally:
         if model is not None:
@@ -386,15 +465,17 @@ def main() -> None:
     parser.add_argument("--pause-ms", type=int, default=420)
     parser.add_argument("--speed", type=float, default=0.98)
     parser.add_argument("--threads", type=int, default=2)
+    parser.add_argument("--device", choices=["auto", "cuda", "cpu"], default="auto")
     parser.add_argument("--low-priority", action="store_true")
     args = parser.parse_args()
 
     t_str = str(max(1, int(args.threads)))
     for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "ORT_NUM_THREADS"):
         os.environ[var] = t_str
-    os.environ["ONNX_PROVIDER"] = "CPUExecutionProvider"
-    if args.low_priority:
-        _apply_low_priority()
+    if args.device == "cpu":
+        os.environ["ONNX_PROVIDER"] = "CPUExecutionProvider"
+        if args.low_priority:
+            _apply_low_priority()
 
     try:
         run_generate(args)
