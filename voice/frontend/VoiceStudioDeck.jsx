@@ -451,12 +451,13 @@ export default function VoiceStudioDeck({
     if (!scriptPath) return
     setError('')
     try {
-      const res = await fetch(`${API_URL}/api/scripts/text?path=${encodeURIComponent(scriptPath)}`)
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(data.detail || 'Failed to read script')
-      setText(data.content || '')
-      if (!filename && data.name) {
-        const stem = data.name.replace(/\.[^.]+$/, '')
+      const res = await fetch(rawFileUrl(scriptPath))
+      if (!res.ok) throw new Error(`Failed to read script (${res.status})`)
+      const content = await res.text()
+      setText(content || '')
+      const baseName = String(scriptPath).split('/').pop() || ''
+      if (!filename && baseName) {
+        const stem = baseName.replace(/\.[^.]+$/, '')
         setFilename(`${stem}_vo`)
       }
     } catch (err) {
