@@ -30,10 +30,13 @@ LITE_PACKAGES = [
     "soundfile",
     "numpy",
 ]
+ONNX_GPU_SPEC = "onnxruntime-gpu>=1.21.0,<1.27.0"
+GPU_CUDA_ABI = "cu12"
 CUDA12_SUB_PACKAGES = [
     ("cublas", "nvidia-cublas-cu12"),
     ("cudnn", "nvidia-cudnn-cu12==9.*"),
     ("cuda_runtime", "nvidia-cuda-runtime-cu12"),
+    ("cuda_nvrtc", "nvidia-cuda-nvrtc-cu12"),
     ("cufft", "nvidia-cufft-cu12"),
     ("curand", "nvidia-curand-cu12"),
     ("nvjitlink", "nvidia-nvjitlink-cu12"),
@@ -111,13 +114,10 @@ def is_lite_gpu_runtime_installed() -> bool:
         return False
     try:
         data = json.loads(get_lite_marker_path().read_text(encoding="utf-8"))
-        if isinstance(data, dict) and "gpu_enabled" in data:
-            return bool(data["gpu_enabled"])
+        if isinstance(data, dict):
+            return bool(data.get("gpu_enabled")) and data.get("gpu_cuda_abi") == GPU_CUDA_ABI
     except Exception:
         pass
-    sp = _site_packages_dir(get_lite_venv_dir())
-    if sp and any(sp.glob("onnxruntime_gpu*.dist-info")):
-        return True
     return False
 
 
@@ -240,36 +240,42 @@ def _install_onnx_gpu_overlay(job_id: str, uv_bin: Path, py_bin: Path, env: dict
     span = max(5.0, end_pct - start_pct)
     _run_step(
         job_id,
-        [str(uv_bin), "pip", "uninstall", "--python", str(py_bin), "onnxruntime"],
+        [str(uv_bin), "pip", "uninstall", "--python", str(py_bin), "onnxruntime", "onnxruntime-gpu"],
         env,
         start_pct,
         start_pct + span * 0.15,
-        "Replacing CPU ONNX Runtime with GPU build...",
+        "Clearing previous ONNX Runtime packages...",
     )
-    gpu_pkgs = ["onnxruntime-gpu", *_missing_cuda12_packages()]
+    gpu_pkgs = [ONNX_GPU_SPEC, *_missing_cuda12_packages()]
     rc, out = _run_step(
         job_id,
         [str(uv_bin), "pip", "install", "--no-cache", "--python", str(py_bin), *gpu_pkgs],
         env,
         start_pct + span * 0.16,
         end_pct - span * 0.15,
-        f"Installing ONNX Runtime GPU ({len(gpu_pkgs)} package(s))...",
+        f"Installing ONNX Runtime GPU (CUDA 12, {len(gpu_pkgs)} pkg)...",
     )
     if rc != 0:
         raise RuntimeError(f"ONNX Runtime GPU install failed: {out}")
 
     verify_env = build_lite_env(env.get("HTTPS_PROXY", ""))
+    verify_py = (
+        "import ctypes, os, pathlib, onnxruntime as ort; "
+        "[os.add_dll_directory(p) for p in os.environ.get('STUDIO_CUDA_LIB_DIRS','').split(os.pathsep) if p and os.path.isdir(p) and os.name=='nt' and hasattr(os,'add_dll_directory')]; "
+        "ort.preload_dlls(cuda=True, cudnn=True, msvc=(os.name=='nt')) if hasattr(ort,'preload_dlls') else None; "
+        "prov = ort.get_available_providers(); print('ORT', ort.__version__, prov); "
+        "assert 'CUDAExecutionProvider' in prov, f'Missing CUDAExecutionProvider: {prov}'; "
+        "capi = pathlib.Path(ort.__file__).parent / 'capi'; "
+        "lib = capi / ('onnxruntime_providers_cuda.dll' if os.name=='nt' else 'libonnxruntime_providers_cuda.so'); "
+        "ctypes.CDLL(str(lib)) if lib.is_file() else None; print('CUDA_LIB_OK')"
+    )
     rc, out = _run_step(
         job_id,
-        [
-            str(py_bin),
-            "-c",
-            "import onnxruntime as ort; prov = ort.get_available_providers(); print('PROVIDERS', prov); assert 'CUDAExecutionProvider' in prov, f'Missing CUDAExecutionProvider: {prov}'",
-        ],
+        [str(py_bin), "-c", verify_py],
         verify_env,
         end_pct - span * 0.12,
         end_pct,
-        "Verifying ONNX CUDAExecutionProvider...",
+        "Verifying ONNX CUDA 12 provider library...",
     )
     if rc != 0:
         raise RuntimeError(f"ONNX GPU verification failed: {out}")
@@ -378,8 +384,9 @@ def run_install_lite_runtime_job(
         marker = {
             "engine": "voice-lite-onnx",
             "gpu_enabled": gpu_enabled,
+            "gpu_cuda_abi": GPU_CUDA_ABI if gpu_enabled else "",
             "installed_at": time.time(),
-            "packages": [*LITE_PACKAGES, *(["onnxruntime-gpu"] if gpu_enabled else [])],
+            "packages": [*LITE_PACKAGES, *([ONNX_GPU_SPEC] if gpu_enabled else [])],
         }
         get_lite_marker_path().write_text(json.dumps(marker, indent=2), encoding="utf-8")
 
@@ -411,13 +418,19 @@ def run_enable_lite_gpu_job(job_id: str, *, proxy: str = "", manage_job_state: b
             raise RuntimeError("Portable uv binary not found in runtime/bin.")
         eff_proxy = _resolve_proxy(proxy)
         env = build_lite_env(eff_proxy)
-        _install_onnx_gpu_overlay(job_id, uv_bin, get_lite_python_bin(), env, 8.0, 96.0)
+        py_bin = get_lite_python_bin()
+        try:
+            _install_onnx_gpu_overlay(job_id, uv_bin, py_bin, env, 8.0, 96.0)
+        except Exception:
+            _run_step(job_id, [str(uv_bin), "pip", "install", "--no-cache", "--python", str(py_bin), "onnxruntime"], env, 90.0, 96.0, "Restoring CPU ONNX Runtime...")
+            raise
         marker_path = get_lite_marker_path()
         try:
             data = json.loads(marker_path.read_text(encoding="utf-8"))
         except Exception:
             data = {"engine": "voice-lite-onnx"}
         data["gpu_enabled"] = True
+        data["gpu_cuda_abi"] = GPU_CUDA_ABI
         data["gpu_enabled_at"] = time.time()
         marker_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
         if manage_job_state:

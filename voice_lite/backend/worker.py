@@ -199,6 +199,19 @@ def _prepare_cuda_dlls(ort) -> None:
             pass
 
 
+def _probe_cuda_provider_error(ort) -> str:
+    try:
+        capi = Path(ort.__file__).parent / "capi"
+        lib = capi / ("onnxruntime_providers_cuda.dll" if os.name == "nt" else "libonnxruntime_providers_cuda.so")
+        if lib.is_file():
+            ctypes.CDLL(str(lib))
+    except OSError as exc:
+        return str(exc)
+    except Exception:
+        pass
+    return ""
+
+
 def _load_kokoro(model_path: str, voices_path: str, threads: int, req_device: str):
     import onnxruntime as ort
     from kokoro_onnx import Kokoro
@@ -248,11 +261,15 @@ def _load_kokoro(model_path: str, voices_path: str, threads: int, req_device: st
                 if "CUDAExecutionProvider" in active_provs:
                     actual_device = "cuda"
                 elif req_device == "cuda":
-                    raise RuntimeError("ONNX CUDAExecutionProvider failed to initialize (check CUDA/cuDNN drivers or switch to CPU).")
+                    diag = _probe_cuda_provider_error(ort)
+                    suffix = f" ({diag})" if diag else ""
+                    raise RuntimeError(f"ONNX CUDAExecutionProvider failed to initialize{suffix}. Click 'Enable GPU' or switch to CPU.")
                 else:
                     emit("progress", stage="loading", percent=13.0, detail="CUDA unavailable — falling back to CPU ONNX...")
             except Exception as exc:
                 if req_device == "cuda":
+                    if "CUDAExecutionProvider" in str(exc):
+                        raise
                     raise RuntimeError(f"CUDA initialization failed: {exc}") from exc
                 emit("progress", stage="loading", percent=13.0, detail="CUDA init failed — falling back to CPU ONNX...")
                 session = None

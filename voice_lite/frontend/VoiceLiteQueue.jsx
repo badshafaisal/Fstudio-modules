@@ -147,8 +147,8 @@ export default function VoiceLiteQueue({
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
-                  <span className="text-[10px] text-ink-muted truncate max-w-[200px]" title={job.detail || job.error}>
-                    {isErr ? job.error || job.detail || 'Error' : job.detail || job.status}
+                  <span className={`text-[10px] truncate max-w-[220px] ${isErr ? 'text-danger font-medium' : 'text-ink-muted'}`} title={job.detail || job.error}>
+                    {isErr ? 'Failed' : job.detail || job.status}
                   </span>
                   {isActive && (
                     <IconButton size="xs" variant="ghost" onClick={() => onCancel(job.job_id)} title="Cancel job">
@@ -157,6 +157,12 @@ export default function VoiceLiteQueue({
                   )}
                 </div>
               </div>
+
+              {isErr && (job.error || job.detail) && (
+                <p className="text-[10px] text-danger break-words leading-snug">
+                  {job.error || job.detail}
+                </p>
+              )}
 
               {isActive && (
                 <ProgressBar value={Number(job.percent || 5)} tone="info" />

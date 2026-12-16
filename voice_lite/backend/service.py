@@ -383,7 +383,16 @@ def _run_generate_job(
         if job_queue.is_cancelled(job_id):
             return
         if rc != 0 or not raw_wav.is_file():
-            raise RuntimeError(worker_error or "\n".join(tail[-5:]) or f"CPU worker exited with code {rc}")
+            msg = worker_error or f"ONNX worker exited with code {rc}"
+            hints = [
+                ln for ln in tail
+                if any(tok in ln.lower() for tok in ("cannot open", "libcuda", "libcud", "libnv", "cublas", "cudnn", "failed to load library", "cudaerror"))
+            ]
+            if hints and hints[-1] not in msg:
+                msg = f"{msg} — {hints[-1][-220:]}"
+            elif not worker_error and tail:
+                msg = "\n".join(tail[-5:])
+            raise RuntimeError(msg)
 
         job_queue.update(job_id, status="converting", percent=96.0, detail="Mastering broadcast loudness...")
         target_dir.mkdir(parents=True, exist_ok=True)
