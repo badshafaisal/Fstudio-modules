@@ -156,6 +156,16 @@ def _load_presets_map() -> dict[int, SubtitleStyleConfig]:
     return out
 
 
+def _run_with_heavy_slot(fn, job_id: str, *args) -> None:
+    try:
+        with job_queue.heavy_slot(job_id):
+            fn(job_id, *args)
+    except InterruptedError:
+        if not job_queue.is_cancelled(job_id):
+            job_queue.update(job_id, status="cancelled", detail="Cancelled while waiting.")
+        job_queue.finish_cleanup(job_id)
+
+
 def _run_transcribe_job(job_id: str, payload: TranscribeRequest) -> None:
     work_dir = settings.resolved_cache_dir / "tmp" / f"sub_{job_id}"
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -431,7 +441,7 @@ def start_transcribe_service(payload: TranscribeRequest) -> dict:
             "segment_count": 0,
         },
     )
-    job_queue.submit(_run_transcribe_job, job["job_id"], payload)
+    job_queue.submit(_run_with_heavy_slot, _run_transcribe_job, job["job_id"], payload)
     return job
 
 
@@ -470,6 +480,7 @@ def start_export_service(payload: ExportSubtitlesRequest) -> dict:
         },
     )
     job_queue.submit(
+        _run_with_heavy_slot,
         _run_export_job,
         job["job_id"],
         draft,

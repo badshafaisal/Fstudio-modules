@@ -198,7 +198,7 @@ export function useSubtitleStudio({ currentProject, droppedFile, onRefreshProjec
   }, [refreshData])
 
   const activeJobs = useMemo(
-    () => jobs.filter((j) => ['queued', 'extracting', 'transcribing', 'exporting', 'rendering'].includes(j.status)),
+    () => jobs.filter((j) => ['queued', 'waiting', 'extracting', 'transcribing', 'exporting', 'rendering'].includes(j.status)),
     [jobs]
   )
 

@@ -4,7 +4,7 @@ from .style_codec import prepare_render_style_dict, sanitize_raw_style_config
 from .style_registry import PRESET_SCHEMA_VERSION
 
 ExportMode = Literal["srt", "mov", "both"]
-AlphaCodec = Literal["prores_4444", "png_mov"]
+AlphaCodec = Literal["prores_4444", "prores_4444_compact", "qtrle_mov", "png_mov"]
 RenderEngine = Literal["auto", "rgba_pro", "ass_fast"]
 TimelineMode = Literal["full_sync", "trimmed_slice"]
 WhisperModelSize = str

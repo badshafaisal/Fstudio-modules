@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Check, Download, Film, Globe, Image as ImageIcon, Music, Shield } from 'lucide-react'
-import { API_URL } from '@fstudio/sdk'
+import { Download, Globe, Shield } from 'lucide-react'
 import {
+  API_URL,
   Alert,
   Button,
   Checkbox,
@@ -11,48 +11,15 @@ import {
   Select,
 } from '@fstudio/sdk'
 import DownloadQueue from './DownloadQueue.jsx'
-
-const MEDIA_TABS = [
-  { id: 'video', label: 'Video', icon: Film, rootFolder: '02_Videos', defaultSub: 'Downloads' },
-  { id: 'audio', label: 'Audio', icon: Music, rootFolder: '03_Audio', defaultSub: 'Music' },
-  {
-    id: 'image',
-    label: 'Image',
-    icon: ImageIcon,
-    rootFolder: '04_Images_and_Thumbnails',
-    defaultSub: 'Assets',
-  },
-]
-
-const VIDEO_FORMATS = [
-  { value: 'davinci_dnxhr', label: 'DaVinci .mov (DNxHR)' },
-  { value: 'davinci_h264', label: 'DaVinci .mov (H.264)' },
-]
-
-const AUDIO_FORMATS = [
-  { value: 'audio_wav', label: 'WAV 48kHz PCM' },
-  { value: 'audio_mp3', label: 'MP3 High Quality' },
-]
-
-const QUALITY_OPTIONS = [
-  { value: 'best', label: 'Best' },
-  { value: '1080p', label: '1080p' },
-  { value: '720p', label: '720p' },
-  { value: '480p', label: '480p' },
-]
-
-function collectSubfolders(node, prefix = '') {
-  if (!node || !node.children) return []
-  const list = []
-  for (const child of node.children) {
-    if (child.type === 'folder') {
-      const rel = prefix ? `${prefix}/${child.name}` : child.name
-      list.push({ label: rel, path: child.path })
-      list.push(...collectSubfolders(child, rel))
-    }
-  }
-  return list
-}
+import ProxySettingsBar from './ProxySettingsBar.jsx'
+import {
+  AUDIO_FORMATS,
+  MEDIA_TABS,
+  QUALITY_OPTIONS,
+  VIDEO_FORMATS,
+  VIDEO_FORMAT_VALUES,
+  collectSubfolders,
+} from './downloaderConstants.js'
 
 export function DownloaderPanel({
   currentProject,
@@ -142,7 +109,7 @@ export function DownloaderPanel({
       const savedProxy = data.download_proxy || ''
       setProxyUrl(savedProxy)
       setUseProxy(Boolean(savedProxy))
-      if (data.default_mode === 'davinci_dnxhr' || data.default_mode === 'davinci_h264') {
+      if (VIDEO_FORMAT_VALUES.has(data.default_mode)) {
         setVideoMode(data.default_mode)
       }
       setKeepOriginal(Boolean(data.keep_original_file))
@@ -241,6 +208,8 @@ export function DownloaderPanel({
     .join('/')
 
   const proxyActive = Boolean(useProxy && proxyUrl.trim())
+  const selectedVideoFormat = VIDEO_FORMATS.find((opt) => opt.value === videoMode)
+  const isOriginalMp4 = videoMode === 'original_mp4'
 
   // Compact side-by-side layout for top workspace deck
   if (compact) {
@@ -305,6 +274,7 @@ export function DownloaderPanel({
                   size="xs"
                   value={videoMode}
                   onChange={(e) => setVideoMode(e.target.value)}
+                  title={selectedVideoFormat?.hint}
                 >
                   {VIDEO_FORMATS.map((opt) => (
                     <option key={opt.value} value={opt.value}>
@@ -350,7 +320,7 @@ export function DownloaderPanel({
               className="w-24"
             />
 
-            {mediaType === 'video' && (
+            {mediaType === 'video' && !isOriginalMp4 && (
               <Checkbox
                 label="Keep .mp4"
                 checked={keepOriginal}
@@ -372,40 +342,16 @@ export function DownloaderPanel({
           </div>
 
           {proxyOpen && (
-            <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-line-subtle">
-              <Checkbox
-                label="Use"
-                checked={useProxy}
-                onChange={(e) => setUseProxy(e.target.checked)}
-                className="text-[11px]"
-              />
-              <Input
-                size="xs"
-                mono
-                type="text"
-                value={proxyUrl}
-                onChange={(e) => {
-                  setProxyUrl(e.target.value)
-                  if (e.target.value.trim() && !useProxy) setUseProxy(true)
-                }}
-                placeholder="http://127.0.0.1:7890 or socks5://user:pass@host:1080"
-                className="flex-1 min-w-[180px]"
-              />
-              <Button
-                variant="secondary"
-                size="xs"
-                onClick={handleSaveProxy}
-                disabled={savingProxy}
-              >
-                {savingProxy ? '...' : 'Save'}
-              </Button>
-              {proxySavedMsg && (
-                <span className="inline-flex items-center gap-0.5 text-[10px] text-accent">
-                  <Check className="w-3 h-3" />
-                  {proxySavedMsg}
-                </span>
-              )}
-            </div>
+            <ProxySettingsBar
+              compact
+              useProxy={useProxy}
+              setUseProxy={setUseProxy}
+              proxyUrl={proxyUrl}
+              setProxyUrl={setProxyUrl}
+              savingProxy={savingProxy}
+              proxySavedMsg={proxySavedMsg}
+              onSave={handleSaveProxy}
+            />
           )}
 
           {error && (
@@ -433,7 +379,7 @@ export function DownloaderPanel({
           size="sm"
           options={MEDIA_TABS.map((t) => ({
             ...t,
-            label: t.id === 'video' ? 'Video (.mov)' : t.label,
+            label: t.id === 'video' ? (isOriginalMp4 ? 'Video (.mp4)' : 'Video (.mov)') : t.label,
           }))}
           value={mediaType}
           onChange={setMediaType}
@@ -490,7 +436,11 @@ export function DownloaderPanel({
 
           {mediaType === 'video' ? (
             <>
-              <Select value={videoMode} onChange={(e) => setVideoMode(e.target.value)}>
+              <Select
+                value={videoMode}
+                onChange={(e) => setVideoMode(e.target.value)}
+                title={selectedVideoFormat?.hint}
+              >
                 {VIDEO_FORMATS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
                     {opt.label}
@@ -551,7 +501,7 @@ export function DownloaderPanel({
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-2">
           <span className="font-mono truncate">Save to: {resolvedPreview}/</span>
           <div className="flex items-center gap-3">
-            {mediaType === 'video' && (
+            {mediaType === 'video' && !isOriginalMp4 && (
               <Checkbox
                 label="Keep original"
                 checked={keepOriginal}
@@ -572,34 +522,15 @@ export function DownloaderPanel({
         </div>
 
         {proxyOpen && (
-          <div className="p-2.5 rounded-[var(--radius-xs)] border border-line bg-input flex flex-wrap items-center gap-2">
-            <Checkbox
-              label="Use Proxy"
-              checked={useProxy}
-              onChange={(e) => setUseProxy(e.target.checked)}
-            />
-            <Input
-              size="xs"
-              mono
-              type="text"
-              value={proxyUrl}
-              onChange={(e) => {
-                setProxyUrl(e.target.value)
-                if (e.target.value.trim() && !useProxy) setUseProxy(true)
-              }}
-              placeholder="http://127.0.0.1:7890 or socks5://user:pass@host:1080"
-              className="flex-1 min-w-[180px]"
-            />
-            <Button
-              variant="secondary"
-              size="xs"
-              onClick={handleSaveProxy}
-              disabled={savingProxy}
-            >
-              {savingProxy ? '...' : 'Save Default'}
-            </Button>
-            {proxySavedMsg && <span className="text-[11px] text-accent">{proxySavedMsg}</span>}
-          </div>
+          <ProxySettingsBar
+            useProxy={useProxy}
+            setUseProxy={setUseProxy}
+            proxyUrl={proxyUrl}
+            setProxyUrl={setProxyUrl}
+            savingProxy={savingProxy}
+            proxySavedMsg={proxySavedMsg}
+            onSave={handleSaveProxy}
+          />
         )}
 
         {error && <Alert tone="error">{error}</Alert>}

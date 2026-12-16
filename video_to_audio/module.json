@@ -1,27 +1,28 @@
 {
   "schema_version": "fstudio.module.v1",
   "id": "video_to_audio",
-  "name": "Video -> Audio",
-  "version": "1.0.0",
+  "name": "Video Tools",
+  "version": "2.0.0",
+  "changelog": "Upgraded Video -> Audio into Video Tools: exact decimal-MB compression (with 1 auto-retry, 2-pass CPU & GPU NVENC), direct MP4/MOV/MKV/WebM conversion & lossless remux, DaVinci Resolve Free DNxHR preset, alpha-safe codecs (qtrle/png/ProRes 4444 8-bit/VP9), OBS multi-track audio preservation, 10s sample preview, batch/folder processing, and verified safe Keep/Trash/Delete original handling.",
   "category": "Media & Audio",
-  "tagline": "Extract DaVinci 48kHz WAV or MP3 from video",
-  "description": "Drag-and-drop video-to-audio extractor powered by portable FFmpeg, saving straight to your project's Audio folder plus a quick preview button.",
-  "icon": "AudioLines",
+  "tagline": "Compress to exact MB, convert MP4/MOV/MKV/WebM & extract audio",
+  "description": "All-in-one FFmpeg video toolkit: compress to an exact target MB, convert or losslessly remux between MP4/MOV/MKV/WebM, export DaVinci Resolve Free DNxHR, shrink transparent alpha overlays safely, and extract 48kHz WAV or MP3 audio.",
+  "icon": "Film",
   "accent": "text-warning",
   "order": 20,
   "requires_gpu": false,
   "min_core_version": "0.3.0",
   "ui_slots": {
     "sidebar": {
-      "label": "Video \u2192 Audio",
+      "label": "Video Tools",
       "mode": "deck"
     },
     "deck": "VideoToAudioDeck",
     "preview_actions": [
       {
-        "id": "extract_audio",
-        "label": "Audio",
-        "icon": "AudioLines",
+        "id": "compress_video",
+        "label": "Video Tools",
+        "icon": "Film",
         "kinds": [
           "video"
         ],
@@ -44,7 +45,7 @@
     "npm_packages": []
   },
   "size_estimates_mb": {
-    "code": 0.1,
+    "code": 0.12,
     "python_deps": 0,
     "default_model": 0
   },

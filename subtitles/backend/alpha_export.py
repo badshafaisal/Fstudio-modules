@@ -34,7 +34,18 @@ def _supports_setparams_alpha_mode() -> bool:
 
 def _codec_args(alpha_codec: AlphaCodec) -> list[str]:
     if alpha_codec == "png_mov":
-        return ["-c:v", "png", "-pix_fmt", "rgba"]
+        return ["-c:v", "png", "-pix_fmt", "rgba", "-compression_level", "6"]
+    if alpha_codec == "qtrle_mov":
+        return ["-c:v", "qtrle", "-pix_fmt", "argb"]
+    if alpha_codec == "prores_4444_compact":
+        return [
+            "-c:v", "prores_ks",
+            "-profile:v", "4444",
+            "-alpha_bits", "8",
+            "-vendor", "apl0",
+            "-qscale:v", "11",
+            "-pix_fmt", "yuva444p10le",
+        ]
     return [
         "-c:v", "prores_ks",
         "-profile:v", "4444",

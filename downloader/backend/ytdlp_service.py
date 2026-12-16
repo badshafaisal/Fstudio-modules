@@ -27,6 +27,7 @@ from .schemas import (
     MediaType,
     QualityOption,
     StartDownloadRequest,
+    VIDEO_DOWNLOAD_MODES,
 )
 
 JOB_NAMESPACE = "downloader"
@@ -304,7 +305,7 @@ def get_settings_service() -> dict:
     saved_proxy = get_app_setting("downloader.proxy", "").strip()
     effective_proxy = saved_proxy if saved_proxy else (settings.download_proxy or "").strip()
     default_mode = get_app_setting("downloader.default_mode", "davinci_dnxhr").strip() or "davinci_dnxhr"
-    if default_mode not in {"davinci_dnxhr", "davinci_h264"}:
+    if default_mode not in VIDEO_DOWNLOAD_MODES:
         default_mode = "davinci_dnxhr"
     keep_original = get_app_setting("downloader.keep_original", "false").strip().lower() == "true"
 
@@ -331,9 +332,12 @@ def start_download_service(payload: StartDownloadRequest) -> dict:
         raise HTTPException(status_code=400, detail="Please enter a valid http:// or https:// media URL.")
 
     if payload.media_type == "video":
-        mode: DownloadMode = (
-            payload.mode if payload.mode in {"davinci_dnxhr", "davinci_h264"} else "davinci_dnxhr"
-        )
+        if payload.mode in VIDEO_DOWNLOAD_MODES:
+            mode: DownloadMode = payload.mode
+            set_app_setting("downloader.default_mode", mode)
+        else:
+            saved_default = get_app_setting("downloader.default_mode", "davinci_dnxhr").strip()
+            mode = saved_default if saved_default in VIDEO_DOWNLOAD_MODES else "davinci_dnxhr"  # type: ignore[assignment]
     elif payload.media_type == "audio":
         mode = payload.mode if payload.mode in {"audio_wav", "audio_mp3"} else "audio_wav"
     else:
@@ -374,7 +378,7 @@ def start_download_service(payload: StartDownloadRequest) -> dict:
         target_dir,
         mode,
         payload.quality,
-        payload.keep_original,
+        False if mode == "original_mp4" else payload.keep_original,
         effective_proxy,
     )
 

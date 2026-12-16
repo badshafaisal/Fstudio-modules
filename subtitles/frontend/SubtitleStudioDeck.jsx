@@ -25,7 +25,7 @@ import TimelineRangeBar from './TimelineRangeBar.jsx'
 import TranscribeBar, { ALPHA_CODECS, EXPORT_MODES, RENDER_ENGINES } from './TranscribeBar.jsx'
 import { useSubtitleStudio } from './useSubtitleStudio.js'
 
-const RUNNING_JOB_STATUSES = new Set(['queued', 'extracting', 'transcribing', 'exporting', 'rendering'])
+const RUNNING_JOB_STATUSES = new Set(['queued', 'waiting', 'extracting', 'transcribing', 'exporting', 'rendering'])
 const SPLIT_BREAKPOINT_PX = 720
 
 export default function SubtitleStudioDeck({

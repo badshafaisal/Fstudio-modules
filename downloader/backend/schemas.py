@@ -2,7 +2,23 @@ from typing import Literal
 from pydantic import BaseModel
 
 MediaType = Literal["video", "audio", "image"]
-DownloadMode = Literal["davinci_dnxhr", "davinci_h264", "audio_wav", "audio_mp3", "image_auto"]
+DownloadMode = Literal[
+    "davinci_dnxhr_lb",
+    "davinci_dnxhr",
+    "davinci_dnxhr_hq",
+    "davinci_h264",
+    "original_mp4",
+    "audio_wav",
+    "audio_mp3",
+    "image_auto",
+]
+VIDEO_DOWNLOAD_MODES: frozenset[str] = frozenset({
+    "davinci_dnxhr_lb",
+    "davinci_dnxhr",
+    "davinci_dnxhr_hq",
+    "davinci_h264",
+    "original_mp4",
+})
 QualityOption = Literal["best", "1080p", "720p", "480p"]
 
 

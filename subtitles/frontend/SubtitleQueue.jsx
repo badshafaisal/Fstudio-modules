@@ -21,7 +21,7 @@ export default function SubtitleQueue({ jobs, onLoadDraft, onCancelJob, onClearJ
 
       <div className="space-y-1 max-h-[96px] studio-scroll pr-0.5">
         {jobs.slice(0, 5).map((job) => {
-          const running = ['queued', 'extracting', 'transcribing', 'exporting', 'rendering'].includes(
+          const running = ['queued', 'waiting', 'extracting', 'transcribing', 'exporting', 'rendering'].includes(
             job.status
           )
           return (

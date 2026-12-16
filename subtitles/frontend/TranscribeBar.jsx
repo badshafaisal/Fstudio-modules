@@ -9,8 +9,10 @@ export const EXPORT_MODES = [
 ]
 
 export const ALPHA_CODECS = [
-  { value: 'prores_4444', label: 'ProRes 4444 Alpha (DaVinci)' },
-  { value: 'png_mov', label: 'PNG RGBA Alpha (Smaller .mov)' },
+  { value: 'qtrle_mov', label: 'QuickTime RLE Alpha (.mov · Compact)' },
+  { value: 'png_mov', label: 'PNG RGBA Alpha (.mov · Lossless)' },
+  { value: 'prores_4444_compact', label: 'ProRes 4444 8-bit Alpha (.mov · Compact)' },
+  { value: 'prores_4444', label: 'ProRes 4444 16-bit Alpha (.mov · Master)' },
 ]
 
 export const RENDER_ENGINES = [
