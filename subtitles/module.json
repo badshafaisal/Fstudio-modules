@@ -1,0 +1,84 @@
+{
+  "schema_version": "fstudio.module.v1",
+  "id": "subtitles",
+  "name": "Subtitle Studio",
+  "version": "3.0.0",
+  "category": "AI & Captions",
+  "tagline": "Whisper AI -> .srt & transparent Alpha .mov",
+  "description": "Word-level transcription, extensible v3 motion/glow/gradient/3D presets, standalone hooks, per-line positioning, selective range export, and Straight-Alpha .mov.",
+  "icon": "Subtitles",
+  "accent": "text-accent",
+  "order": 50,
+  "requires_gpu": false,
+  "min_core_version": "0.3.0",
+  "ui_slots": {
+    "sidebar": {
+      "label": "Subtitle Studio",
+      "mode": "deck"
+    },
+    "deck": "SubtitleStudioDeck",
+    "preview_actions": [
+      {
+        "id": "send_subtitles",
+        "label": "Subs",
+        "icon": "Subtitles",
+        "kinds": [
+          "video",
+          "audio"
+        ],
+        "target_tool": "subtitles"
+      }
+    ]
+  },
+  "backend": {
+    "entry": "backend/router.py",
+    "hooks": "backend/hooks.py",
+    "api_prefix": "/api/subtitles",
+    "job_namespace": "subtitles"
+  },
+  "frontend": {
+    "entry": "frontend/index.jsx",
+    "prod_entry": "frontend/dist/index.mjs"
+  },
+  "dependencies": {
+    "python_env": "core",
+    "python_packages": [
+      "faster-whisper",
+      "pillow>=11.0.0",
+      "numpy"
+    ],
+    "npm_packages": []
+  },
+  "size_estimates_mb": {
+    "code": 0.4,
+    "python_deps": 185,
+    "default_model": 465
+  },
+  "models": [
+    {
+      "id": "whisper/small",
+      "label": "Whisper Small (Balanced)",
+      "size_mb": 465,
+      "required": false,
+      "default_selected": true
+    },
+    {
+      "id": "whisper/tiny",
+      "label": "Whisper Tiny (Fastest)",
+      "size_mb": 75,
+      "required": false,
+      "default_selected": false
+    },
+    {
+      "id": "whisper/large-v3-turbo",
+      "label": "Whisper Large-v3 Turbo (Best)",
+      "size_mb": 1600,
+      "required": false,
+      "default_selected": false
+    }
+  ],
+  "db_tables": [
+    "subtitle_presets"
+  ],
+  "restart_on_uninstall": "if_loaded_native"
+}

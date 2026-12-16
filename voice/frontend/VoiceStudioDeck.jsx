@@ -1,0 +1,1138 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  AlertCircle,
+  AudioLines,
+  CheckCircle2,
+  Cpu,
+  Download,
+  FileAudio,
+  Info,
+  KeyRound,
+  Loader2,
+  Mic,
+  Pause,
+  Play,
+  ShieldAlert,
+  Sparkles,
+  Trash2,
+  UploadCloud,
+  X,
+  XCircle,
+} from 'lucide-react'
+import { API_URL, rawFileUrl } from '@fstudio/sdk'
+import { ToolDeckShell } from '@fstudio/sdk'
+import {
+  Alert,
+  Badge,
+  Button,
+  DropZone,
+  IconButton,
+  Input,
+  PillTabs,
+  ProgressBar,
+  Select,
+  Textarea,
+} from '@fstudio/sdk'
+
+const VOICE_PRESETS = [
+  {
+    id: 'natural',
+    label: 'Natural',
+    exaggeration: 0.50,
+    cfg_weight: 0.45,
+    temperature: 0.80,
+    repetition_penalty: 1.20,
+    pause_ms: 420,
+    speed: 0.98,
+  },
+  {
+    id: 'expressive',
+    label: 'Expressive',
+    exaggeration: 0.72,
+    cfg_weight: 0.35,
+    temperature: 0.85,
+    repetition_penalty: 1.18,
+    pause_ms: 480,
+    speed: 0.96,
+  },
+  {
+    id: 'calm',
+    label: 'Documentary',
+    exaggeration: 0.40,
+    cfg_weight: 0.32,
+    temperature: 0.72,
+    repetition_penalty: 1.22,
+    pause_ms: 580,
+    speed: 0.93,
+  },
+]
+
+const DEFAULT_PAUSE_CHIPS = ['[pause 0.5s]', '[pause 1s]', '[pause 1.5s]']
+
+function collectAllFiles(node) {
+  if (!node?.children) return []
+  const list = []
+  for (const child of node.children) {
+    if (child.type === 'file') list.push(child)
+    else if (child.type === 'folder') list.push(...collectAllFiles(child))
+  }
+  return list
+}
+
+function collectAudioFolders(project) {
+  if (!project) return []
+  const rootPath = `${project.path}/03_Audio`
+  const audioNode = (project.children || []).find(
+    (c) => c.type === 'folder' && c.name === '03_Audio'
+  )
+  const opts = []
+  if (audioNode?.children) {
+    for (const c of audioNode.children) {
+      if (c.type === 'folder') opts.push({ label: `03_Audio/${c.name}`, path: c.path })
+    }
+  }
+  const voIdx = opts.findIndex((o) => o.label.toLowerCase().includes('voiceover'))
+  if (voIdx > 0) {
+    const [vo] = opts.splice(voIdx, 1)
+    opts.unshift(vo)
+  }
+  if (opts.length === 0) {
+    opts.push({ label: '03_Audio/Voiceover', path: `${rootPath}/Voiceover` })
+  }
+  opts.push({ label: '03_Audio (Root)', path: rootPath })
+  return opts
+}
+
+function formatGb(mb) {
+  if (!mb) return '0 MB'
+  if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`
+  return `${Math.round(mb)} MB`
+}
+
+function formatClock(sec) {
+  if (!Number.isFinite(sec) || sec < 0) return '0:00'
+  const mins = Math.floor(sec / 60)
+  const secs = Math.floor(sec % 60)
+  return `${mins}:${String(secs).padStart(2, '0')}`
+}
+
+function estimateSpeechDuration(text, speed = 0.95) {
+  const cleaned = text.replace(/\[\s*pause\s+[\d.]+\s*(?:ms|s)?\s*\]/gi, ' ').trim()
+  const words = cleaned ? cleaned.split(/\s+/).length : 0
+  if (!words) return ''
+  const sec = Math.max(1, Math.round(((words / 140) * 60) / Math.max(0.5, speed)))
+  return sec < 60 ? `~${sec}s` : `~${Math.floor(sec / 60)}m ${sec % 60}s`
+}
+
+function VoiceQueueAudioPlayer({ job, activePlayJobId, onPlayStart }) {
+  const audioRef = useRef(null)
+  const [playing, setPlaying] = useState(false)
+  const [currentTime, setCurrentTime] = useState(0)
+  const [duration, setDuration] = useState(Number(job.duration || 0))
+
+  useEffect(() => {
+    const a = audioRef.current
+    if (a && !a.paused && activePlayJobId && activePlayJobId !== job.job_id) {
+      a.pause()
+    }
+  }, [activePlayJobId, job.job_id])
+
+  const togglePlay = () => {
+    const a = audioRef.current
+    if (!a) return
+    if (a.paused) {
+      onPlayStart(job.job_id)
+      a.play().catch(() => {})
+    } else {
+      a.pause()
+    }
+  }
+
+  const handleScrub = (e) => {
+    const a = audioRef.current
+    const val = parseFloat(e.target.value)
+    setCurrentTime(val)
+    if (a && Number.isFinite(val)) {
+      a.currentTime = val
+    }
+  }
+
+  if (!job.output_file) return null
+
+  return (
+    <div className="flex items-center gap-2 pt-0.5">
+      <IconButton
+        variant={playing ? 'primary' : 'secondary'}
+        size="xs"
+        onClick={togglePlay}
+        title={playing ? 'Pause preview' : 'Play generated voice'}
+      >
+        {playing ? (
+          <Pause className="w-3 h-3 fill-current" />
+        ) : (
+          <Play className="w-3 h-3 fill-current" />
+        )}
+      </IconButton>
+
+      <input
+        type="range"
+        min="0"
+        max={duration > 0 ? duration : 1}
+        step="0.05"
+        value={Math.min(currentTime, duration > 0 ? duration : 1)}
+        onChange={handleScrub}
+        className="flex-1 min-w-0 h-1 studio-range"
+        aria-label="Audio scrubber"
+      />
+
+      <span className="text-[10px] font-mono text-ink-muted shrink-0">
+        {formatClock(currentTime)} / {formatClock(duration)}
+      </span>
+
+      <audio
+        ref={audioRef}
+        src={rawFileUrl(job.output_file)}
+        preload="metadata"
+        onLoadedMetadata={(e) => {
+          if (Number.isFinite(e.currentTarget.duration)) {
+            setDuration(e.currentTarget.duration)
+          }
+        }}
+        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+        onPlay={() => setPlaying(true)}
+        onPause={() => setPlaying(false)}
+        onEnded={() => {
+          setPlaying(false)
+          setCurrentTime(0)
+        }}
+        className="hidden"
+      />
+    </div>
+  )
+}
+
+export default function VoiceStudioDeck({
+  currentProject,
+  droppedFile,
+  onClose,
+  onRefreshProjects,
+  onNotify,
+}) {
+  const textareaRef = useRef(null)
+  const seenCompletedRef = useRef(new Set())
+  const jobsInitializedRef = useRef(false)
+
+  const [status, setStatus] = useState(null)
+  const [loadingStatus, setLoadingStatus] = useState(true)
+  const [jobs, setJobs] = useState([])
+  const [error, setError] = useState('')
+  const [activePlayJobId, setActivePlayJobId] = useState('')
+
+  // Token & Setup state
+  const [tokenOpen, setTokenOpen] = useState(false)
+  const [hfTokenInput, setHfTokenInput] = useState('')
+  const [savingToken, setSavingToken] = useState(false)
+  const [installingClick, setInstallingClick] = useState(false)
+  const [uninstalling, setUninstalling] = useState(false)
+
+  // Chatterbox Main 500M native controls
+  const [text, setText] = useState('')
+  const [selectedScriptPath, setSelectedScriptPath] = useState('')
+  const [presetId, setPresetId] = useState('natural')
+  const [exaggeration, setExaggeration] = useState(0.50)
+  const [cfgWeight, setCfgWeight] = useState(0.45)
+  const [temperature, setTemperature] = useState(0.80)
+  const [repetitionPenalty, setRepetitionPenalty] = useState(1.20)
+  const [pauseMs, setPauseMs] = useState(450)
+  const [speed, setSpeed] = useState(0.95)
+
+  // Reference clip + live ffprobe duration state
+  const [refClip, setRefClip] = useState(null)
+  const [refProbe, setRefProbe] = useState(null)
+  const [probingRef, setProbingRef] = useState(false)
+  const [refDragActive, setRefDragActive] = useState(false)
+
+  const [targetFolder, setTargetFolder] = useState('')
+  const [filename, setFilename] = useState('')
+  const [outputFormat, setOutputFormat] = useState('wav')
+  const [submitting, setSubmitting] = useState(false)
+
+  const allFiles = useMemo(() => collectAllFiles(currentProject), [currentProject])
+  const projectScripts = useMemo(() => allFiles.filter((f) => f.kind === 'text'), [allFiles])
+  const projectVoiceRefs = useMemo(
+    () => allFiles.filter((f) => f.kind === 'audio' || f.kind === 'video'),
+    [allFiles]
+  )
+  const audioFolders = useMemo(() => collectAudioFolders(currentProject), [currentProject])
+
+  useEffect(() => {
+    if (audioFolders.length > 0 && !targetFolder) {
+      setTargetFolder(audioFolders[0].path)
+    }
+  }, [audioFolders, targetFolder])
+
+  useEffect(() => {
+    if (droppedFile && (droppedFile.kind === 'audio' || droppedFile.kind === 'video')) {
+      setRefClip(droppedFile)
+    }
+  }, [droppedFile])
+
+  useEffect(() => {
+    if (!refClip?.path) {
+      setRefProbe(null)
+      setProbingRef(false)
+      return
+    }
+    let active = true
+    setProbingRef(true)
+    fetch(`${API_URL}/api/voice/probe-ref?path=${encodeURIComponent(refClip.path)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active) setRefProbe(data)
+      })
+      .catch(() => {
+        if (active) setRefProbe(null)
+      })
+      .finally(() => {
+        if (active) setProbingRef(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [refClip?.path])
+
+  const loadStatusAndJobs = useCallback(async () => {
+    try {
+      const [statusRes, jobsRes] = await Promise.all([
+        fetch(`${API_URL}/api/voice/status`),
+        fetch(`${API_URL}/api/voice/jobs`),
+      ])
+      if (statusRes.ok) {
+        const sData = await statusRes.json()
+        setStatus(sData)
+      }
+      if (jobsRes.ok) {
+        const jData = await jobsRes.json()
+        const list = jData.jobs || []
+        setJobs(list)
+
+        if (!jobsInitializedRef.current) {
+          jobsInitializedRef.current = true
+          for (const j of list) {
+            if (j.status === 'completed') seenCompletedRef.current.add(j.job_id)
+          }
+        } else {
+          for (const j of list) {
+            if (j.status === 'completed' && !seenCompletedRef.current.has(j.job_id)) {
+              seenCompletedRef.current.add(j.job_id)
+              if (j.kind === 'generate') {
+                if (onRefreshProjects) onRefreshProjects()
+                if (onNotify) onNotify(`Voice saved: ${j.name || j.output_file}`, 'success')
+              } else if (j.kind === 'install') {
+                if (onNotify) onNotify('Chatterbox Main (500M) GPU engine is ready!', 'success')
+              }
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore transient polling errors
+    } finally {
+      setLoadingStatus(false)
+    }
+  }, [onRefreshProjects, onNotify])
+
+  useEffect(() => {
+    loadStatusAndJobs()
+  }, [loadStatusAndJobs])
+
+  const activeJobs = useMemo(
+    () =>
+      jobs.filter((j) =>
+        [
+          'queued',
+          'installing',
+          'downloading',
+          'loading',
+          'conditioning',
+          'generating',
+          'mastering',
+          'converting',
+        ].includes(j.status)
+      ),
+    [jobs]
+  )
+
+  useEffect(() => {
+    if (activeJobs.length === 0) return
+    const timer = setInterval(loadStatusAndJobs, 1200)
+    return () => clearInterval(timer)
+  }, [activeJobs.length, loadStatusAndJobs])
+
+  const activeInstallJob = useMemo(
+    () =>
+      jobs.find((j) => j.kind === 'install' && ['queued', 'installing'].includes(j.status)) || null,
+    [jobs]
+  )
+  const latestInstallJob = useMemo(
+    () => jobs.find((j) => j.kind === 'install') || null,
+    [jobs]
+  )
+  const generateJobs = useMemo(() => jobs.filter((j) => j.kind === 'generate'), [jobs])
+
+  const handleSaveToken = async () => {
+    setSavingToken(true)
+    setError('')
+    try {
+      const res = await fetch(`${API_URL}/api/voice/settings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ hf_token: hfTokenInput.trim() }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.detail || 'Could not save token')
+      setHfTokenInput('')
+      setTokenOpen(false)
+      await loadStatusAndJobs()
+      if (onNotify) {
+        onNotify(
+          data.has_hf_token ? 'Hugging Face token saved' : 'Hugging Face token cleared',
+          'success'
+        )
+      }
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setSavingToken(false)
+    }
+  }
+
+  const handleInstallEngine = async () => {
+    setInstallingClick(true)
+    setError('')
+    try {
+      const res = await fetch(`${API_URL}/api/voice/install`, { method: 'POST' })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.detail || 'Installation could not start')
+      await loadStatusAndJobs()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setInstallingClick(false)
+    }
+  }
+
+  const handleUninstallEngine = async () => {
+    const sizeText = formatGb(status?.disk_usage?.total_mb)
+    if (
+      !window.confirm(
+        `Remove isolated Voice Engine & Chatterbox Main weights (${sizeText}) to free disk space?`
+      )
+    ) {
+      return
+    }
+    setUninstalling(true)
+    setError('')
+    try {
+      const res = await fetch(`${API_URL}/api/voice/uninstall`, { method: 'DELETE' })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.detail || 'Could not uninstall Voice Engine')
+      await loadStatusAndJobs()
+      if (onNotify) onNotify(`Freed ${formatGb(data.freed_mb)} disk space`, 'info')
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setUninstalling(false)
+    }
+  }
+
+  const handleLoadScript = async (scriptPath) => {
+    setSelectedScriptPath(scriptPath)
+    if (!scriptPath) return
+    setError('')
+    try {
+      const res = await fetch(`${API_URL}/api/scripts/text?path=${encodeURIComponent(scriptPath)}`)
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.detail || 'Failed to read script')
+      setText(data.content || '')
+      if (!filename && data.name) {
+        const stem = data.name.replace(/\.[^.]+$/, '')
+        setFilename(`${stem}_vo`)
+      }
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
+  const handleInsertTag = (tag) => {
+    const el = textareaRef.current
+    if (!el) {
+      setText((prev) => `${prev}${prev && !prev.endsWith(' ') ? ' ' : ''}${tag} `)
+      return
+    }
+    const start = el.selectionStart ?? text.length
+    const end = el.selectionEnd ?? text.length
+    const prefix = start > 0 && !/\s/.test(text[start - 1]) ? ' ' : ''
+    const suffix = end < text.length && !/\s/.test(text[end]) ? ' ' : ' '
+    const inserted = `${prefix}${tag}${suffix}`
+    const next = `${text.slice(0, start)}${inserted}${text.slice(end)}`
+    setText(next)
+    requestAnimationFrame(() => {
+      el.focus()
+      const caret = start + inserted.length
+      el.selectionStart = el.selectionEnd = caret
+    })
+  }
+
+  const applyPreset = (id) => {
+    const preset = VOICE_PRESETS.find((p) => p.id === id)
+    if (!preset) return
+    setPresetId(id)
+    setExaggeration(preset.exaggeration)
+    setCfgWeight(preset.cfg_weight)
+    setTemperature(preset.temperature)
+    setRepetitionPenalty(preset.repetition_penalty)
+    setPauseMs(preset.pause_ms)
+    setSpeed(preset.speed)
+  }
+
+  const handleRefDrop = (e) => {
+    setRefDragActive(false)
+    const raw = e.dataTransfer.getData('application/x-fstudio-file')
+    if (!raw) return
+    e.preventDefault()
+    try {
+      const file = JSON.parse(raw)
+      if (file.kind === 'audio' || file.kind === 'video') {
+        setRefClip(file)
+        setError('')
+      } else {
+        setError('Drop an audio (.wav/.mp3) or video clip to clone its voice.')
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  const refTooShort = Boolean(refClip && refProbe?.status === 'too_short')
+
+  const handleGenerate = async (e) => {
+    e.preventDefault()
+    if (!text.trim()) {
+      setError('Write or load a script first.')
+      return
+    }
+    if (refTooShort) {
+      setError(refProbe.message)
+      return
+    }
+    setSubmitting(true)
+    setError('')
+    try {
+      const res = await fetch(`${API_URL}/api/voice/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: text.trim(),
+          target_folder: targetFolder || `${currentProject.path}/03_Audio/Voiceover`,
+          filename: filename.trim(),
+          ref_audio_path: refClip?.path || '',
+          output_format: outputFormat,
+          exaggeration,
+          cfg_weight: cfgWeight,
+          temperature,
+          top_p: 1.0,
+          repetition_penalty: repetitionPenalty,
+          pause_ms: pauseMs,
+          speed,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.detail || 'Could not queue voice generation')
+      await loadStatusAndJobs()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const handleCancelJob = async (jobId) => {
+    try {
+      await fetch(`${API_URL}/api/voice/cancel/${encodeURIComponent(jobId)}`, { method: 'POST' })
+      await loadStatusAndJobs()
+    } catch {
+      // Ignore
+    }
+  }
+
+  const handleClearFinished = async () => {
+    try {
+      await fetch(`${API_URL}/api/voice/jobs/clear`, { method: 'DELETE' })
+      await loadStatusAndJobs()
+    } catch {
+      // Ignore
+    }
+  }
+
+  const gpu = status?.gpu
+  const isReady = Boolean(gpu?.eligible && status?.engine_installed && status?.model_cached)
+  const pauseChips = status?.pause_tags || DEFAULT_PAUSE_CHIPS
+  const durationHint = estimateSpeechDuration(text, speed)
+
+  return (
+    <ToolDeckShell
+      title="Voice Studio"
+      subtitle="· Chatterbox Main 500M (GPU)"
+      icon={AudioLines}
+      iconClassName="text-accent"
+      onClose={onClose}
+      headerExtra={
+        <>
+          {gpu?.eligible && (
+            <Badge
+              tone={activeJobs.length > 0 ? 'info' : 'accent'}
+              size="xs"
+              className="hidden sm:inline-flex"
+              title={`GPU: ${gpu.gpu_name} | Utilization: ${gpu.gpu_util_pct || 0}% | VRAM: ${gpu.vram_used_mb || 0} / ${gpu.vram_mb || 0} MB`}
+            >
+              <Cpu className="w-3 h-3" />
+              <span>
+                {gpu.gpu_name}
+                {activeJobs.length > 0 && gpu.vram_mb
+                  ? ` · GPU ${gpu.gpu_util_pct || 0}% · ${(gpu.vram_used_mb / 1024).toFixed(1)}/${(gpu.vram_mb / 1024).toFixed(0)}GB`
+                  : gpu.vram_mb
+                  ? ` · ${(gpu.vram_mb / 1024).toFixed(0)}GB`
+                  : ''}
+              </span>
+            </Badge>
+          )}
+          {status?.disk_usage?.total_mb > 0 && (
+            <Badge tone="neutral" mono size="xs" title="Isolated runtime/venv-tts + Main 500M model size">
+              {formatGb(status.disk_usage.total_mb)}
+            </Badge>
+          )}
+          {gpu?.eligible && (
+            <IconButton
+              variant="ghost"
+              size="xs"
+              active={tokenOpen}
+              onClick={() => setTokenOpen((o) => !o)}
+              title={
+                status?.has_hf_token
+                  ? 'Hugging Face Token configured (click to update)'
+                  : 'Optional Hugging Face Read Token'
+              }
+            >
+              <KeyRound className={`w-3.5 h-3.5 ${status?.has_hf_token ? 'text-accent' : ''}`} />
+            </IconButton>
+          )}
+          {gpu?.eligible && (status?.engine_installed || status?.disk_usage?.total_mb > 0) && (
+            <IconButton
+              variant="ghost"
+              size="xs"
+              disabled={uninstalling || activeJobs.length > 0}
+              onClick={handleUninstallEngine}
+              title="Uninstall Voice Engine & model cache to free disk space"
+              className="hover:text-danger"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </IconButton>
+          )}
+        </>
+      }
+    >
+      {/* Optional Hugging Face Read Token Bar */}
+      {tokenOpen && (
+        <div className="p-2.5 rounded-[var(--radius-sm)] border border-line-subtle bg-input flex flex-wrap items-center gap-2 studio-animate-deck">
+          <span className="text-[11px] text-ink-2 shrink-0">
+            Hugging Face Read Token {status?.has_hf_token ? '(Saved)' : '(Optional)'}:
+          </span>
+          <Input
+            size="xs"
+            mono
+            type="password"
+            value={hfTokenInput}
+            onChange={(e) => setHfTokenInput(e.target.value)}
+            placeholder="hf_xxxxxxxxxxxxxxxxxxxxxxxxx (leave empty + Save to clear)"
+            className="flex-1 min-w-[200px]"
+          />
+          <Button variant="primary" size="xs" loading={savingToken} onClick={handleSaveToken}>
+            Save Token
+          </Button>
+          <IconButton variant="ghost" size="xs" onClick={() => setTokenOpen(false)}>
+            <X className="w-3.5 h-3.5" />
+          </IconButton>
+        </div>
+      )}
+
+      {loadingStatus ? (
+        <div className="py-5 flex items-center justify-center gap-2 text-xs text-ink-muted">
+          <Loader2 className="w-4 h-4 animate-spin text-accent" />
+          <span>Checking NVIDIA GPU &amp; Chatterbox Main (500M) status...</span>
+        </div>
+      ) : !gpu?.eligible ? (
+        /* STATE 1: STRICT GPU LOCK */
+        <div className="rounded-[var(--radius-sm)] border border-line-subtle bg-input p-3.5 flex items-start gap-3">
+          <div
+            className="w-8 h-8 rounded-[var(--radius-xs)] flex items-center justify-center shrink-0"
+            style={{ backgroundColor: 'var(--warning-soft)' }}
+          >
+            <ShieldAlert className="w-4 h-4 text-warning" />
+          </div>
+          <div className="space-y-1 min-w-0">
+            <p className="text-xs font-semibold text-ink">NVIDIA CUDA GPU Required</p>
+            <p className="text-[11px] text-ink-2 leading-relaxed">{gpu?.message}</p>
+            <p className="text-[10px] text-ink-muted">
+              No voice libraries or AI models have been downloaded to keep your disk clean.
+            </p>
+          </div>
+        </div>
+      ) : !isReady ? (
+        /* STATE 2: GPU READY -> ON-DEMAND 1-CLICK INSTALL OR MODEL DOWNLOAD */
+        <div className="rounded-[var(--radius-sm)] border border-line-subtle bg-input p-3.5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-1 min-w-0">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-3.5 h-3.5 text-accent shrink-0" />
+                <p className="text-xs font-semibold text-ink">
+                  {status.engine_installed
+                    ? 'Download Chatterbox Main (500M) Model'
+                    : 'Install Chatterbox Main 500M Engine (On-Demand)'}
+                </p>
+              </div>
+              <p className="text-[11px] text-ink-2 leading-relaxed">
+                {status.engine_installed
+                  ? 'PyTorch CUDA 12.4 is already installed. Download only the Main 500M weights (~2.9 GB) into cache/hf/ — no PyTorch reinstall needed.'
+                  : 'Installs PyTorch 2.6 CUDA 12.4 + lean Chatterbox Main (500M) inside isolated runtime/venv-tts/ with --no-cache (zero conflicts, native emotion & pacing control).'}
+              </p>
+            </div>
+
+            {!activeInstallJob && (
+              <Button
+                variant="primary"
+                size="md"
+                icon={Download}
+                loading={installingClick}
+                disabled={installingClick}
+                onClick={handleInstallEngine}
+                className="shrink-0"
+              >
+                {status.engine_installed ? 'Download Main Model' : 'Auto-Install Engine (GPU)'}
+              </Button>
+            )}
+          </div>
+
+          {activeInstallJob && (
+            <div className="space-y-1.5 pt-1">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="inline-flex items-center gap-1.5 text-ink truncate">
+                  <Loader2 className="w-3.5 h-3.5 text-accent animate-spin shrink-0" />
+                  <span className="truncate">{activeInstallJob.detail || 'Downloading...'}</span>
+                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="font-mono text-ink-2">
+                    {Math.round(Number(activeInstallJob.percent || 0))}%
+                  </span>
+                  <IconButton
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => handleCancelJob(activeInstallJob.job_id)}
+                    title="Cancel download"
+                    className="hover:text-danger"
+                  >
+                    <XCircle className="w-3.5 h-3.5" />
+                  </IconButton>
+                </div>
+              </div>
+              <ProgressBar value={activeInstallJob.percent} tone="accent" />
+            </div>
+          )}
+
+          {latestInstallJob?.status === 'error' && !activeInstallJob && (
+            <Alert tone="error" compact>
+              {latestInstallJob.error}
+            </Alert>
+          )}
+        </div>
+      ) : (
+        /* STATE 3: READY -> ELEVENLABS-STYLE MAIN 500M VOICE STUDIO */
+        <form onSubmit={handleGenerate} className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch min-h-0 flex-1">
+          {/* Left 7 cols: Script + Pause Cues + Reference Voice Clone DropZone */}
+          <div className="lg:col-span-7 flex flex-col gap-2 min-h-0">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <div className="flex flex-wrap items-center gap-1">
+                <span className="text-[10px] text-ink-muted mr-0.5">Insert pause:</span>
+                {pauseChips.map((tag) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => handleInsertTag(tag)}
+                    title={`Insert exact ${tag} silence at cursor`}
+                    className="px-1.5 py-0.5 rounded-[var(--radius-xs)] border studio-badge-info text-[10px] font-mono cursor-pointer hover:opacity-90 transition-opacity"
+                  >
+                    {tag}
+                  </button>
+                ))}
+              </div>
+
+              {projectScripts.length > 0 && (
+                <Select
+                  size="xs"
+                  value={selectedScriptPath}
+                  onChange={(e) => handleLoadScript(e.target.value)}
+                  className="max-w-[165px]"
+                  title="Load text directly from a project script"
+                >
+                  <option value="">Load from script...</option>
+                  {projectScripts.map((s) => (
+                    <option key={s.path} value={s.path}>
+                      {s.name}
+                    </option>
+                  ))}
+                </Select>
+              )}
+            </div>
+
+            <div className="relative flex-1 min-h-[98px] flex flex-col">
+              <Textarea
+                ref={textareaRef}
+                rows={4}
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                placeholder="Write or load your English script... Use [pause 0.5s] or [pause 1s] for natural storytelling breaths."
+                className="w-full flex-1 min-h-[98px]"
+              />
+              {durationHint && (
+                <span className="absolute bottom-2 right-2.5 text-[10px] font-mono text-ink-muted pointer-events-none">
+                  {durationHint}
+                </span>
+              )}
+            </div>
+
+            {/* Zero-Shot Voice Cloning Reference DropZone + Live Duration Badge */}
+            <div className="space-y-1.5">
+              <DropZone
+                active={refDragActive}
+                onDragOver={(e) => {
+                  if (e.dataTransfer.types.includes('application/x-fstudio-file')) {
+                    e.preventDefault()
+                    setRefDragActive(true)
+                  }
+                }}
+                onDragLeave={() => setRefDragActive(false)}
+                onDrop={handleRefDrop}
+                className="px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2"
+              >
+                {refClip ? (
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Mic className="w-3.5 h-3.5 text-accent shrink-0" />
+                    <span className="text-[11px] text-ink truncate" title={refClip.path}>
+                      <strong>{refClip.name}</strong>
+                    </span>
+                    {probingRef ? (
+                      <Loader2 className="w-3 h-3 animate-spin text-ink-muted shrink-0" />
+                    ) : refProbe?.duration > 0 ? (
+                      <Badge
+                        mono
+                        size="xxs"
+                        tone={
+                          refProbe.status === 'too_short'
+                            ? 'danger'
+                            : refProbe.status === 'auto_extend'
+                            ? 'warning'
+                            : 'accent'
+                        }
+                      >
+                        {refProbe.duration.toFixed(1)}s
+                      </Badge>
+                    ) : null}
+                    <IconButton
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => setRefClip(null)}
+                      title="Use default Chatterbox voice"
+                    >
+                      <X className="w-3 h-3" />
+                    </IconButton>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-1.5 text-[11px] text-ink-muted min-w-0">
+                    <UploadCloud className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">
+                      Voice Clone (optional): drop any 6–15s audio/video clip here
+                    </span>
+                  </div>
+                )}
+
+                {projectVoiceRefs.length > 0 && (
+                  <Select
+                    size="xs"
+                    value={refClip?.path || ''}
+                    onChange={(e) => {
+                      const found = projectVoiceRefs.find((f) => f.path === e.target.value)
+                      setRefClip(found || null)
+                    }}
+                    className="max-w-[165px]"
+                  >
+                    <option value="">Default Main Voice</option>
+                    {projectVoiceRefs.map((f) => (
+                      <option key={f.path} value={f.path}>
+                        {f.name}
+                      </option>
+                    ))}
+                  </Select>
+                )}
+              </DropZone>
+
+              {refClip && refProbe?.status === 'too_short' && (
+                <Alert tone="error" compact>
+                  {refProbe.message}
+                </Alert>
+              )}
+
+              {refClip && refProbe?.status === 'auto_extend' && (
+                <div className="flex items-center gap-1.5 px-2 py-1 rounded-[var(--radius-xs)] border studio-badge-info text-[10px]">
+                  <Info className="w-3 h-3 shrink-0" />
+                  <span>{refProbe.message}</span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Right 5 cols: Delivery Presets + 4 Native Sliders + Output + Queue */}
+          <div className="lg:col-span-5 flex flex-col gap-2 min-h-0 lg:border-l lg:border-line-subtle lg:pl-3">
+            {/* Delivery Presets */}
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-ink-muted shrink-0">Delivery</span>
+              <PillTabs
+                segmented
+                options={VOICE_PRESETS.map((p) => ({ id: p.id, label: p.label }))}
+                value={presetId}
+                onChange={applyPreset}
+              />
+            </div>
+
+            {/* Compact 4-Slider Strip: Emotion (Exaggeration), Pacing (CFG), Pause, Speed */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 rounded-[var(--radius-xs)] border border-line-subtle bg-input px-2.5 py-2 text-[10px] text-ink-2">
+              <label className="space-y-1" title="Native emotion exaggeration (0.5 = balanced, 0.7+ = dramatic)">
+                <div className="flex justify-between gap-1">
+                  <span>Emotion</span>
+                  <span className="font-mono text-ink">{exaggeration.toFixed(2)}</span>
+                </div>
+                <input
+                  type="range"
+                  min="0.25"
+                  max="1.00"
+                  step="0.05"
+                  value={exaggeration}
+                  onChange={(e) => setExaggeration(parseFloat(e.target.value))}
+                  className="w-full studio-range"
+                />
+              </label>
+
+              <label
+                className="space-y-1"
+                title="CFG pacing weight (lower 0.30 = slower natural cadence; higher 0.55 = tighter to reference)"
+              >
+                <div className="flex justify-between gap-1">
+                  <span>Pacing</span>
+                  <span className="font-mono text-ink">{cfgWeight.toFixed(2)}</span>
+                </div>
+                <input
+                  type="range"
+                  min="0.20"
+                  max="0.75"
+                  step="0.05"
+                  value={cfgWeight}
+                  onChange={(e) => setCfgWeight(parseFloat(e.target.value))}
+                  className="w-full studio-range"
+                />
+              </label>
+
+              <label className="space-y-1" title="Base silence gap between sentences (1.3x on ?/!, 1.8x on paragraphs)">
+                <div className="flex justify-between gap-1">
+                  <span>Pause</span>
+                  <span className="font-mono text-ink">{pauseMs}ms</span>
+                </div>
+                <input
+                  type="range"
+                  min="150"
+                  max="1200"
+                  step="10"
+                  value={pauseMs}
+                  onChange={(e) => setPauseMs(parseInt(e.target.value, 10))}
+                  className="w-full studio-range"
+                />
+              </label>
+
+              <label className="space-y-1" title="Pitch-preserving speaking speed (0.92x–0.96x ideal for storytelling)">
+                <div className="flex justify-between gap-1">
+                  <span>Speed</span>
+                  <span className="font-mono text-ink">{speed.toFixed(2)}x</span>
+                </div>
+                <input
+                  type="range"
+                  min="0.85"
+                  max="1.15"
+                  step="0.01"
+                  value={speed}
+                  onChange={(e) => setSpeed(parseFloat(e.target.value))}
+                  className="w-full studio-range"
+                />
+              </label>
+            </div>
+
+            {/* Destination + Filename + Format + Generate Button */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Select
+                size="xs"
+                value={targetFolder}
+                onChange={(e) => setTargetFolder(e.target.value)}
+                className="flex-1 min-w-[115px]"
+              >
+                {audioFolders.map((f) => (
+                  <option key={f.path} value={f.path}>
+                    {f.label}
+                  </option>
+                ))}
+              </Select>
+
+              <Input
+                size="xs"
+                value={filename}
+                onChange={(e) => setFilename(e.target.value)}
+                placeholder="voiceover_01"
+                className="w-28"
+              />
+
+              <Select
+                size="xs"
+                value={outputFormat}
+                onChange={(e) => setOutputFormat(e.target.value)}
+                className="w-20"
+              >
+                <option value="wav">WAV</option>
+                <option value="mp3">MP3</option>
+              </Select>
+
+              <Button
+                type="submit"
+                variant="primary"
+                size="sm"
+                icon={FileAudio}
+                loading={submitting}
+                disabled={submitting || !text.trim() || refTooShort || probingRef}
+                className="w-full sm:w-auto sm:ml-auto"
+              >
+                Generate
+              </Button>
+            </div>
+
+            {/* Live Voice Queue with Inline Play/Pause + Audio Scrubber */}
+            {generateJobs.length > 0 && (
+              <div className="flex-1 min-h-0 flex flex-col gap-1 pt-1 border-t border-line-subtle">
+                <div className="shrink-0 flex items-center justify-between text-[10px] text-ink-muted">
+                  <span>Voice Queue ({generateJobs.length})</span>
+                  {generateJobs.some((j) =>
+                    ['completed', 'error', 'cancelled'].includes(j.status)
+                  ) && (
+                    <button
+                      type="button"
+                      onClick={handleClearFinished}
+                      className="hover:text-ink cursor-pointer transition-colors"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+
+                <div className="space-y-1.5 flex-1 min-h-[84px] studio-scroll pr-0.5">
+                  {generateJobs.map((job) => {
+                    const running = [
+                      'queued',
+                      'downloading',
+                      'loading',
+                      'conditioning',
+                      'generating',
+                      'mastering',
+                      'converting',
+                    ].includes(job.status)
+                    return (
+                      <div
+                        key={job.job_id}
+                        className="rounded-[var(--radius-xs)] border border-line-subtle bg-input px-2.5 py-1.5 space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-1.5 text-[11px]">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            {job.status === 'completed' ? (
+                              <CheckCircle2 className="w-3 h-3 text-accent shrink-0" />
+                            ) : job.status === 'error' ? (
+                              <AlertCircle className="w-3 h-3 text-danger shrink-0" />
+                            ) : running ? (
+                              <Loader2 className="w-3 h-3 text-info animate-spin shrink-0" />
+                            ) : (
+                              <XCircle className="w-3 h-3 text-ink-muted shrink-0" />
+                            )}
+                            <span className="text-ink font-medium truncate">
+                              {job.name || job.title}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {running && (
+                              <span className="text-[10px] font-mono text-info">
+                                {Math.round(Number(job.percent || 0))}%
+                              </span>
+                            )}
+                            {running && (
+                              <button
+                                type="button"
+                                onClick={() => handleCancelJob(job.job_id)}
+                                className="text-ink-muted hover:text-danger cursor-pointer"
+                                title="Cancel"
+                              >
+                                <XCircle className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {job.detail && (
+                          <p className="text-[10px] text-ink-2 truncate" title={job.detail}>
+                            {job.detail}
+                          </p>
+                        )}
+
+                        {running && <ProgressBar value={job.percent} tone="info" height="h-1" />}
+
+                        {job.status === 'completed' && job.output_file && (
+                          <VoiceQueueAudioPlayer
+                            job={job}
+                            activePlayJobId={activePlayJobId}
+                            onPlayStart={setActivePlayJobId}
+                          />
+                        )}
+
+                        {job.error && (
+                          <p className="text-[10px] text-danger break-words" title={job.error}>
+                            {job.error}
+                          </p>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        </form>
+      )}
+
+      {error && (
+        <Alert tone="error" compact>
+          {error}
+        </Alert>
+      )}
+    </ToolDeckShell>
+  )
+}

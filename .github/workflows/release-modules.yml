@@ -1,0 +1,98 @@
+name: Release Fstudio Modules
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  pack-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout modules
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Pack deterministic module zips & catalog
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, re, zipfile
+
+          root = pathlib.Path(".")
+          dist = root / "dist"
+          dist.mkdir(exist_ok=True)
+          repo = os.environ["REPO"]
+          base_url = f"https://github.com/{repo}/releases/download/modules-latest"
+          skip_parts = {"__pycache__", "node_modules", ".git", ".github", ".pytest_cache", ".DS_Store", "Thumbs.db"}
+          skip_suffixes = {".pyc", ".pyo"}
+          id_re = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+
+          entries = []
+          for mod_dir in sorted(root.iterdir(), key=lambda p: p.name):
+              if not mod_dir.is_dir() or mod_dir.name.startswith((".", "_")) or mod_dir.name == "dist":
+                  continue
+              manifest_file = mod_dir / "module.json"
+              if not manifest_file.is_file():
+                  continue
+              manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+              mod_id = str(manifest.get("id") or "").strip()
+              if not id_re.match(mod_id) or mod_dir.name != mod_id:
+                  raise SystemExit(f"Invalid or mismatched module id '{mod_id}' in {mod_dir.name}")
+
+              out_zip = dist / f"{mod_id}.zip"
+              count = 0
+              with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                  for f in sorted(mod_dir.rglob("*"), key=lambda p: p.as_posix()):
+                      if not f.is_file():
+                          continue
+                      rel = f.relative_to(mod_dir)
+                      if any(part in skip_parts for part in rel.parts) or rel.suffix.lower() in skip_suffixes:
+                          continue
+                      zi = zipfile.ZipInfo(filename=f"{mod_id}/{rel.as_posix()}", date_time=(2026, 1, 1, 0, 0, 0))
+                      zi.compress_type = zipfile.ZIP_DEFLATED
+                      zi.external_attr = 0o644 << 16
+                      zf.writestr(zi, f.read_bytes(), compresslevel=9)
+                      count += 1
+
+              sha = hashlib.sha256(out_zip.read_bytes()).hexdigest()
+              size_mb = round(max(0.01, out_zip.stat().st_size / (1024 * 1024)), 2)
+              print(f"PACKED {mod_id} v{manifest.get('version', '1.0.0')} | {count} files | {size_mb:.2f} MB | sha256={sha[:12]}...")
+
+              entry = dict(manifest)
+              entry["download_url"] = f"{base_url}/{mod_id}.zip"
+              entry["sha256"] = sha
+              sizes = dict(entry.get("size_estimates_mb") or {})
+              sizes["code"] = size_mb
+              entry["size_estimates_mb"] = sizes
+              entries.append(entry)
+
+          entries.sort(key=lambda m: (int(m.get("order", 100)), str(m["id"])))
+          catalog = {
+              "schema_version": "fstudio.modules_catalog.v1",
+              "release_base_url": base_url,
+              "modules": entries,
+          }
+          (dist / "modules_catalog.json").write_text(json.dumps(catalog, indent=2) + "\n", encoding="utf-8")
+          print(f"WROTE dist/modules_catalog.json ({len(entries)} modules)")
+          PY
+
+      - name: Publish to modules-latest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view modules-latest >/dev/null 2>&1; then
+            gh release upload modules-latest dist/* --clobber
+          else
+            gh release create modules-latest dist/* \
+              --title "Fstudio Official Modules" \
+              --notes "Auto-built official module bundles for Fstudio. Updated automatically on push to main."
+          fi

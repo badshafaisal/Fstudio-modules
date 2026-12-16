@@ -1,0 +1,52 @@
+{
+  "schema_version": "fstudio.module.v1",
+  "id": "downloader",
+  "name": "URL Downloader",
+  "version": "1.0.0",
+  "category": "Media & Audio",
+  "tagline": "YouTube/URL -> DaVinci .mov, audio or image",
+  "description": "Background yt-dlp queue with HTTP/SOCKS5 proxy support, smart folder routing, MP4 preview proxies, and DaVinci Resolve DNxHR/H.264+PCM .mov export.",
+  "icon": "Download",
+  "accent": "text-info",
+  "order": 40,
+  "requires_gpu": false,
+  "min_core_version": "0.3.0",
+  "ui_slots": {
+    "sidebar": {
+      "label": "URL Downloader",
+      "mode": "deck"
+    },
+    "deck": "DownloaderDeck",
+    "header_action": {
+      "id": "open_downloader",
+      "label": "Download",
+      "icon": "Download",
+      "order": 20
+    },
+    "global_modal": "DownloaderModal"
+  },
+  "backend": {
+    "entry": "backend/router.py",
+    "api_prefix": "/api/downloader",
+    "job_namespace": "downloader"
+  },
+  "frontend": {
+    "entry": "frontend/index.jsx",
+    "prod_entry": "frontend/dist/index.mjs"
+  },
+  "dependencies": {
+    "python_env": "core",
+    "python_packages": [
+      "yt-dlp"
+    ],
+    "npm_packages": []
+  },
+  "size_estimates_mb": {
+    "code": 0.1,
+    "python_deps": 15,
+    "default_model": 0
+  },
+  "models": [],
+  "db_tables": [],
+  "restart_on_uninstall": "never"
+}

@@ -1,0 +1,56 @@
+{
+  "schema_version": "fstudio.module.v1",
+  "id": "ai_chat",
+  "name": "AI Script Agent",
+  "version": "1.0.0",
+  "category": "AI & Writing",
+  "tagline": "Gemini project agent with sandboxed file tools",
+  "description": "Resizable right-side Gemini chat drawer with persistent SQLite history and sandboxed tools to inspect, draft, edit, rename, and organize project files.",
+  "icon": "Sparkles",
+  "accent": "text-purple",
+  "order": 70,
+  "requires_gpu": false,
+  "min_core_version": "0.3.0",
+  "ui_slots": {
+    "sidebar": {
+      "label": "AI Script Agent",
+      "mode": "drawer"
+    },
+    "right_drawer": "AiChatDrawer",
+    "header_action": {
+      "id": "toggle_ai_chat",
+      "label": "Gemini AI",
+      "icon": "Sparkles",
+      "order": 10
+    },
+    "settings_section": "AiChatSettings"
+  },
+  "backend": {
+    "entry": "backend/router.py",
+    "hooks": "backend/hooks.py",
+    "api_prefix": "/api/ai",
+    "job_namespace": "ai_chat"
+  },
+  "frontend": {
+    "entry": "frontend/index.jsx",
+    "prod_entry": "frontend/dist/index.mjs"
+  },
+  "dependencies": {
+    "python_env": "core",
+    "python_packages": [
+      "google-genai"
+    ],
+    "npm_packages": []
+  },
+  "size_estimates_mb": {
+    "code": 0.1,
+    "python_deps": 12,
+    "default_model": 0
+  },
+  "models": [],
+  "db_tables": [
+    "ai_chat_sessions",
+    "ai_chat_messages"
+  ],
+  "restart_on_uninstall": "never"
+}

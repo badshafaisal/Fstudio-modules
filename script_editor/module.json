@@ -1,0 +1,44 @@
+{
+  "schema_version": "fstudio.module.v1",
+  "id": "script_editor",
+  "name": "Script Editor",
+  "version": "1.0.0",
+  "category": "Writing",
+  "tagline": "Edit scripts, prompts, .md & .srt files live",
+  "description": "In-workspace text and script editor with Ctrl+S saving, unsaved indicator, word/line count, and editable text inside the preview modal.",
+  "icon": "FileText",
+  "accent": "text-info",
+  "order": 10,
+  "requires_gpu": false,
+  "min_core_version": "0.3.0",
+  "ui_slots": {
+    "sidebar": {
+      "label": "Script Editor",
+      "mode": "deck"
+    },
+    "deck": "ScriptEditorDeck",
+    "preview_text_editor": "ScriptEditor"
+  },
+  "backend": {
+    "entry": "backend/router.py",
+    "api_prefix": "/api/scripts",
+    "job_namespace": "scripts"
+  },
+  "frontend": {
+    "entry": "frontend/index.jsx",
+    "prod_entry": "frontend/dist/index.mjs"
+  },
+  "dependencies": {
+    "python_env": "core",
+    "python_packages": [],
+    "npm_packages": []
+  },
+  "size_estimates_mb": {
+    "code": 0.1,
+    "python_deps": 0,
+    "default_model": 0
+  },
+  "models": [],
+  "db_tables": [],
+  "restart_on_uninstall": "never"
+}

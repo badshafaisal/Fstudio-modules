@@ -1,0 +1,45 @@
+{
+  "schema_version": "fstudio.module.v1",
+  "id": "global_inbox",
+  "name": "Global Downloads",
+  "version": "1.0.0",
+  "category": "Utilities",
+  "tagline": "Browse OS Downloads & copy/move into projects",
+  "description": "Shared folder watcher accessible from every project. Preview images/videos and auto-sort copied or moved files into matching project subfolders.",
+  "icon": "Inbox",
+  "accent": "text-accent",
+  "order": 30,
+  "requires_gpu": false,
+  "min_core_version": "0.3.0",
+  "ui_slots": {
+    "sidebar": {
+      "label": "Global Downloads",
+      "mode": "deck"
+    },
+    "deck": "GlobalInboxDeck",
+    "default_height_ratio": 0.48,
+    "settings_section": "GlobalInboxSettings"
+  },
+  "backend": {
+    "entry": "backend/router.py",
+    "api_prefix": "/api/inbox",
+    "job_namespace": "inbox"
+  },
+  "frontend": {
+    "entry": "frontend/index.jsx",
+    "prod_entry": "frontend/dist/index.mjs"
+  },
+  "dependencies": {
+    "python_env": "core",
+    "python_packages": [],
+    "npm_packages": []
+  },
+  "size_estimates_mb": {
+    "code": 0.1,
+    "python_deps": 0,
+    "default_model": 0
+  },
+  "models": [],
+  "db_tables": [],
+  "restart_on_uninstall": "never"
+}

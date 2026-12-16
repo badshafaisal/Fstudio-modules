@@ -1,0 +1,54 @@
+{
+  "schema_version": "fstudio.module.v1",
+  "id": "video_to_audio",
+  "name": "Video -> Audio",
+  "version": "1.0.0",
+  "category": "Media & Audio",
+  "tagline": "Extract DaVinci 48kHz WAV or MP3 from video",
+  "description": "Drag-and-drop video-to-audio extractor powered by portable FFmpeg, saving straight to your project's Audio folder plus a quick preview button.",
+  "icon": "AudioLines",
+  "accent": "text-warning",
+  "order": 20,
+  "requires_gpu": false,
+  "min_core_version": "0.3.0",
+  "ui_slots": {
+    "sidebar": {
+      "label": "Video \u2192 Audio",
+      "mode": "deck"
+    },
+    "deck": "VideoToAudioDeck",
+    "preview_actions": [
+      {
+        "id": "extract_audio",
+        "label": "Audio",
+        "icon": "AudioLines",
+        "kinds": [
+          "video"
+        ],
+        "target_tool": "video_to_audio"
+      }
+    ]
+  },
+  "backend": {
+    "entry": "backend/router.py",
+    "api_prefix": "/api/tools",
+    "job_namespace": "tools"
+  },
+  "frontend": {
+    "entry": "frontend/index.jsx",
+    "prod_entry": "frontend/dist/index.mjs"
+  },
+  "dependencies": {
+    "python_env": "core",
+    "python_packages": [],
+    "npm_packages": []
+  },
+  "size_estimates_mb": {
+    "code": 0.1,
+    "python_deps": 0,
+    "default_model": 0
+  },
+  "models": [],
+  "db_tables": [],
+  "restart_on_uninstall": "never"
+}
