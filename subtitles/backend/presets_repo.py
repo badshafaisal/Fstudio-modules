@@ -1,18 +1,32 @@
+from datetime import datetime, timezone
 import json
 import re
 import sqlite3
 from typing import Any
+import uuid
 from fastapi import HTTPException
 from backend.app.core.database import get_app_setting, get_connection, set_app_setting
+from .hooks import ensure_subtitles_db
 from .preset_defaults import STARTER_PRESETS
 from .schemas import (
     PRESET_SCHEMA_VERSION,
     SubtitlePresetUpsert,
     SubtitleStyleConfig,
+    resolve_style_for_render,
     upgrade_legacy_flat_style,
+)
+from .style_codec import (
+    compute_config_checksum,
+    sanitize_raw_style_config,
+    strip_internal_config_keys,
 )
 
 _V3_SEED_KEY = "seed.subtitle_presets_v3"
+MAX_REVISIONS_PER_PRESET = 15
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 def _slugify(name: str) -> str:
@@ -20,75 +34,77 @@ def _slugify(name: str) -> str:
     return slug or "custom-preset"
 
 
-def _parse_row_config(row: sqlite3.Row) -> SubtitleStyleConfig:
-    raw_json = str(row["config_json"] or "").strip()
+def _row_col(row: sqlite3.Row, key: str, default: Any = "") -> Any:
+    try:
+        return row[key]
+    except (IndexError, KeyError):
+        return default
+
+
+def _parse_row_raw_config(row: sqlite3.Row) -> dict[str, Any]:
+    """Return the exact stored authored config JSON without injecting defaults."""
+    raw_json = str(_row_col(row, "config_json", "") or "").strip()
     if raw_json:
         try:
             parsed = json.loads(raw_json)
             if isinstance(parsed, dict):
-                parsed.setdefault("preset_id", int(row["id"]))
-                parsed.setdefault("preset_name", str(row["name"]))
-                return SubtitleStyleConfig.model_validate(parsed)
+                return strip_internal_config_keys(parsed)
         except Exception:
             pass
 
     legacy = {
-        "preset_id": int(row["id"]),
-        "preset_name": str(row["name"]),
-        "font_family": str(row["font_family"]),
-        "font_size": int(row["font_size"]),
-        "primary_color": str(row["primary_color"]),
-        "highlight_color": str(row["highlight_color"]),
-        "outline_color": str(row["outline_color"]),
-        "outline_width": float(row["outline_width"]),
-        "alignment": int(row["alignment"]),
-        "pos_x": float(row["pos_x"]),
-        "pos_y": float(row["pos_y"]),
-        "animation_type": str(row["animation_type"]),
+        "font_family": str(_row_col(row, "font_family", "DejaVu Sans")),
+        "font_size": int(_row_col(row, "font_size", 58)),
+        "primary_color": str(_row_col(row, "primary_color", "#FFFFFF")),
+        "highlight_color": str(_row_col(row, "highlight_color", "#FACC15")),
+        "outline_color": str(_row_col(row, "outline_color", "#000000")),
+        "outline_width": float(_row_col(row, "outline_width", 3.0)),
+        "alignment": int(_row_col(row, "alignment", 2)),
+        "pos_x": float(_row_col(row, "pos_x", 0.5)),
+        "pos_y": float(_row_col(row, "pos_y", 0.85)),
+        "animation_type": str(_row_col(row, "animation_type", "popup")),
     }
-    return SubtitleStyleConfig.model_validate(upgrade_legacy_flat_style(legacy))
+    return strip_internal_config_keys(upgrade_legacy_flat_style(legacy))
 
 
-def _row_to_preset_dict(row: sqlite3.Row) -> dict[str, Any]:
-    cfg = _parse_row_config(row)
-    cfg.preset_id = int(row["id"])
-    cfg.preset_name = str(row["name"])
+def _row_to_preset_dict(row: sqlite3.Row, revision_count: int = 0) -> dict[str, Any]:
+    raw_cfg = _parse_row_raw_config(row)
     try:
-        tags = json.loads(str(row["tags_json"] or "[]"))
+        tags = json.loads(str(_row_col(row, "tags_json", "[]") or "[]"))
         if not isinstance(tags, list):
             tags = []
     except Exception:
         tags = []
 
-    cfg_dump = cfg.model_dump()
+    raw_cat = _row_col(row, "category", "")
+    raw_role = _row_col(row, "role", "")
+    raw_desc = _row_col(row, "description", "")
     return {
         "id": int(row["id"]),
-        "schema_version": PRESET_SCHEMA_VERSION,
-        "slug": str(row["slug"] or _slugify(str(row["name"]))),
+        "uuid": str(_row_col(row, "uuid", "") or ""),
+        "schema_version": str(_row_col(row, "schema_version", "") or PRESET_SCHEMA_VERSION),
+        "slug": str(_row_col(row, "slug", "") or _slugify(str(row["name"]))),
         "name": str(row["name"]),
-        "category": str(row["category"] or "Custom"),
-        "role": str(row["role"] or "subtitle"),
+        "category": "" if raw_cat is None else str(raw_cat),
+        "role": "" if raw_role is None else str(raw_role),
         "tags": [str(t) for t in tags],
-        "description": str(row["description"] or ""),
-        "is_builtin": bool(row["is_builtin"]),
-        "config": cfg_dump,
-        # Lightweight top-level summary mirrors for quick UI cards / legacy callers
-        "font_family": cfg.typography.font_family,
-        "font_size": cfg.typography.font_size,
-        "primary_color": cfg.typography.primary_color,
-        "highlight_color": cfg.active_word.pill_bg_color
-        if cfg.active_word.mode == "pill"
-        else cfg.active_word.text_color,
-        "outline_color": cfg.outline.color,
-        "outline_width": cfg.outline.width,
-        "alignment": cfg.layout.alignment,
-        "pos_x": cfg.layout.pos_x,
-        "pos_y": cfg.layout.pos_y,
-        "animation_type": cfg.motion.enter_type,
+        "description": "" if raw_desc is None else str(raw_desc),
+        "is_builtin": bool(_row_col(row, "is_builtin", 0)),
+        "is_favorite": bool(_row_col(row, "is_favorite", 0)),
+        "sort_order": int(_row_col(row, "sort_order", 0) or 0),
+        "version": int(_row_col(row, "version", 1) or 1),
+        "checksum": str(_row_col(row, "checksum", "") or compute_config_checksum(raw_cfg)),
+        "created_at": str(_row_col(row, "created_at", "") or ""),
+        "updated_at": str(_row_col(row, "updated_at", "") or ""),
+        "revision_count": int(revision_count),
+        # Exact authored config (preserves '' / False / [] / unknown keys verbatim)
+        "config": raw_cfg,
     }
 
 
-def _legacy_columns_from_config(cfg: SubtitleStyleConfig) -> tuple:
+def _legacy_columns_from_raw(raw_cfg: dict[str, Any]) -> tuple:
+    """Populate legacy NOT NULL SQLite columns via render-resolved fallback without altering config_json."""
+    cfg: SubtitleStyleConfig = resolve_style_for_render(raw_cfg)
     hi = cfg.active_word.pill_bg_color if cfg.active_word.mode == "pill" else cfg.active_word.text_color
     return (
         cfg.typography.font_family.strip() or "DejaVu Sans",
@@ -104,84 +120,170 @@ def _legacy_columns_from_config(cfg: SubtitleStyleConfig) -> tuple:
     )
 
 
+def _record_revision(conn: sqlite3.Connection, row: sqlite3.Row, note: str = "") -> None:
+    preset_id = int(row["id"])
+    conn.execute(
+        """
+        INSERT INTO subtitle_preset_revisions (
+            preset_id, version, name, category, role, tags_json, description,
+            schema_version, config_json, checksum, note, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            preset_id,
+            int(_row_col(row, "version", 1) or 1),
+            str(row["name"]),
+            str(_row_col(row, "category", "") or ""),
+            str(_row_col(row, "role", "") or ""),
+            str(_row_col(row, "tags_json", "[]") or "[]"),
+            str(_row_col(row, "description", "") or ""),
+            str(_row_col(row, "schema_version", PRESET_SCHEMA_VERSION) or PRESET_SCHEMA_VERSION),
+            str(_row_col(row, "config_json", "{}") or "{}"),
+            str(_row_col(row, "checksum", "") or ""),
+            note[:120],
+            _utc_now_iso(),
+        ),
+    )
+    conn.execute(
+        """
+        DELETE FROM subtitle_preset_revisions
+        WHERE preset_id = ? AND id NOT IN (
+            SELECT id FROM subtitle_preset_revisions
+            WHERE preset_id = ?
+            ORDER BY id DESC
+            LIMIT ?
+        )
+        """,
+        (preset_id, preset_id, MAX_REVISIONS_PER_PRESET),
+    )
+
+
+def _insert_starter_presets(conn: sqlite3.Connection) -> int:
+    existing_names = {
+        str(r["name"]).strip().lower()
+        for r in conn.execute("SELECT name FROM subtitle_presets").fetchall()
+    }
+    now_iso = _utc_now_iso()
+    inserted = 0
+    for idx, starter in enumerate(STARTER_PRESETS):
+        if starter["name"].strip().lower() in existing_names:
+            continue
+        clean_cfg = strip_internal_config_keys(starter["config"])
+        cfg_json = json.dumps(clean_cfg, ensure_ascii=False)
+        checksum = compute_config_checksum(clean_cfg)
+        leg = _legacy_columns_from_raw(clean_cfg)
+        conn.execute(
+            """
+            INSERT INTO subtitle_presets (
+                uuid, schema_version, name, slug, category, role, tags_json, description,
+                is_builtin, is_favorite, sort_order, version, checksum, config_json,
+                created_at, updated_at,
+                font_family, font_size, primary_color, highlight_color,
+                outline_color, outline_width, alignment, pos_x, pos_y, animation_type
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                uuid.uuid4().hex,
+                PRESET_SCHEMA_VERSION,
+                starter["name"],
+                starter["slug"],
+                starter["category"],
+                starter["role"],
+                json.dumps(starter["tags"], ensure_ascii=False),
+                starter["description"],
+                idx,
+                checksum,
+                cfg_json,
+                now_iso,
+                now_iso,
+                *leg,
+            ),
+        )
+        existing_names.add(starter["name"].strip().lower())
+        inserted += 1
+    return inserted
+
+
 def ensure_v3_presets_seeded() -> None:
-    """Idempotently migrate legacy flat rows to v3 config_json and seed starter presets once."""
+    """Ensure DB migrations are applied and seed starter presets once without overwriting user edits."""
+    ensure_subtitles_db()
     if get_app_setting(_V3_SEED_KEY, "") == "1":
         return
 
+    now_iso = _utc_now_iso()
     with get_connection() as conn:
         rows = conn.execute("SELECT * FROM subtitle_presets ORDER BY id ASC").fetchall()
         for row in rows:
             if not str(row["config_json"] or "").strip():
-                cfg = _parse_row_config(row)
+                raw_cfg = _parse_row_raw_config(row)
                 conn.execute(
                     """
                     UPDATE subtitle_presets
-                    SET slug = ?, category = ?, role = ?, config_json = ?, updated_at = CURRENT_TIMESTAMP
+                    SET slug = ?, category = ?, role = ?, config_json = ?, checksum = ?, updated_at = ?
                     WHERE id = ?
                     """,
                     (
                         _slugify(str(row["name"])),
                         "Classic",
                         "subtitle",
-                        json.dumps(cfg.model_dump(), ensure_ascii=False),
+                        json.dumps(raw_cfg, ensure_ascii=False),
+                        compute_config_checksum(raw_cfg),
+                        now_iso,
                         int(row["id"]),
                     ),
                 )
-
-        existing_names = {
-            str(r["name"]).strip().lower()
-            for r in conn.execute("SELECT name FROM subtitle_presets").fetchall()
-        }
-        for starter in STARTER_PRESETS:
-            if starter["name"].strip().lower() in existing_names:
-                continue
-            cfg = SubtitleStyleConfig.model_validate(
-                {**starter["config"], "preset_name": starter["name"]}
-            )
-            leg = _legacy_columns_from_config(cfg)
-            conn.execute(
-                """
-                INSERT INTO subtitle_presets (
-                    name, slug, category, role, tags_json, description, is_builtin, config_json,
-                    font_family, font_size, primary_color, highlight_color,
-                    outline_color, outline_width, alignment, pos_x, pos_y, animation_type
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    starter["name"],
-                    starter["slug"],
-                    starter["category"],
-                    starter["role"],
-                    json.dumps(starter["tags"], ensure_ascii=False),
-                    starter["description"],
-                    1,
-                    json.dumps(cfg.model_dump(), ensure_ascii=False),
-                    *leg,
-                ),
-            )
+        _insert_starter_presets(conn)
 
     set_app_setting(_V3_SEED_KEY, "1")
 
 
-def list_presets(role: str | None = None, category: str | None = None) -> list[dict[str, Any]]:
+def restore_builtin_presets() -> dict[str, Any]:
+    """Re-insert any deleted starter presets without overwriting existing ones."""
+    ensure_v3_presets_seeded()
+    with get_connection() as conn:
+        restored = _insert_starter_presets(conn)
+    return {"restored_count": restored}
+
+
+def list_presets(
+    role: str | None = None,
+    category: str | None = None,
+    q: str | None = None,
+    favorite_only: bool = False,
+) -> list[dict[str, Any]]:
     ensure_v3_presets_seeded()
     clauses: list[str] = []
     params: list[Any] = []
-    if role and role.strip() and role.strip().lower() != "all":
-        clauses.append("LOWER(role) = LOWER(?)")
+    if role is not None and role.strip() and role.strip().lower() != "all":
+        clauses.append("LOWER(p.role) = LOWER(?)")
         params.append(role.strip())
-    if category and category.strip() and category.strip().lower() != "all":
-        clauses.append("LOWER(category) = LOWER(?)")
+    if category is not None and category.strip() and category.strip().lower() != "all":
+        clauses.append("LOWER(p.category) = LOWER(?)")
         params.append(category.strip())
+    if q and q.strip():
+        like = f"%{q.strip().lower()}%"
+        clauses.append(
+            "(LOWER(p.name) LIKE ? OR LOWER(p.category) LIKE ? OR LOWER(p.tags_json) LIKE ? OR LOWER(p.description) LIKE ?)"
+        )
+        params.extend([like, like, like, like])
+    if favorite_only:
+        clauses.append("p.is_favorite = 1")
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     with get_connection() as conn:
         rows = conn.execute(
-            f"SELECT * FROM subtitle_presets {where_sql} ORDER BY is_builtin DESC, id ASC",
+            f"""
+            SELECT p.*, COUNT(r.id) AS _rev_count
+            FROM subtitle_presets p
+            LEFT JOIN subtitle_preset_revisions r ON r.preset_id = p.id
+            {where_sql}
+            GROUP BY p.id
+            ORDER BY p.is_favorite DESC, p.sort_order ASC, p.is_builtin DESC, p.id ASC
+            """,
             params,
         ).fetchall()
-    return [_row_to_preset_dict(r) for r in rows]
+    return [_row_to_preset_dict(r, revision_count=int(_row_col(r, "_rev_count", 0) or 0)) for r in rows]
 
 
 def get_preset(preset_id: int) -> dict[str, Any] | None:
@@ -191,85 +293,217 @@ def get_preset(preset_id: int) -> dict[str, Any] | None:
             "SELECT * FROM subtitle_presets WHERE id = ?",
             (int(preset_id),),
         ).fetchone()
-    return _row_to_preset_dict(row) if row is not None else None
+        if row is None:
+            return None
+        rev_row = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM subtitle_preset_revisions WHERE preset_id = ?",
+            (int(preset_id),),
+        ).fetchone()
+    return _row_to_preset_dict(row, revision_count=int(rev_row["cnt"]) if rev_row else 0)
 
 
-def save_preset(payload: SubtitlePresetUpsert, preset_id: int | None = None) -> dict[str, Any]:
-    ensure_v3_presets_seeded()
+def _save_preset_in_conn(
+    conn: sqlite3.Connection,
+    payload: SubtitlePresetUpsert,
+    preset_id: int | None = None,
+    replace_existing: bool = False,
+    note: str = "",
+) -> dict[str, Any]:
     clean_name = payload.name.strip()
     if not clean_name:
         raise HTTPException(status_code=400, detail="Preset name cannot be empty.")
 
-    cfg = payload.config.model_copy(deep=True)
-    cfg.preset_name = clean_name
-    # Persist full model_dump() including extra/future keys in config_json (single source of truth)
-    cfg_json = json.dumps(cfg.model_dump(), ensure_ascii=False)
-    tags_json = json.dumps([str(t).strip() for t in payload.tags if str(t).strip()][:12], ensure_ascii=False)
+    raw_cfg = strip_internal_config_keys(
+        sanitize_raw_style_config(payload.config, legacy_upgrader=upgrade_legacy_flat_style)
+    )
+    cfg_json = json.dumps(raw_cfg, ensure_ascii=False)
+    checksum = compute_config_checksum(raw_cfg)
+    tags_json = json.dumps([str(t).strip() for t in payload.tags if str(t).strip()][:16], ensure_ascii=False)
     slug = _slugify(clean_name)
-    category = (payload.category or "Custom").strip() or "Custom"
-    role = payload.role
+    category = (payload.category or "").strip()
+    role = (payload.role or "").strip()
     description = (payload.description or "").strip()
-    leg = _legacy_columns_from_config(cfg)
+    schema_version = (payload.schema_version or "").strip() or PRESET_SCHEMA_VERSION
+    leg = _legacy_columns_from_raw(raw_cfg)
+    now_iso = _utc_now_iso()
 
     target_id = preset_id or payload.id
-    with get_connection() as conn:
-        if target_id is not None:
-            existing = conn.execute("SELECT id FROM subtitle_presets WHERE id = ?", (int(target_id),)).fetchone()
-            if existing is None:
-                raise HTTPException(status_code=404, detail="Subtitle preset not found.")
-            conflict = conn.execute(
-                "SELECT id FROM subtitle_presets WHERE LOWER(name) = LOWER(?) AND id != ?",
-                (clean_name, int(target_id)),
-            ).fetchone()
-            if conflict is not None:
-                raise HTTPException(status_code=409, detail=f'A preset named "{clean_name}" already exists.')
+    if target_id is not None:
+        existing = conn.execute("SELECT * FROM subtitle_presets WHERE id = ?", (int(target_id),)).fetchone()
+        if existing is None:
+            raise HTTPException(status_code=404, detail="Subtitle preset not found.")
+        conflict = conn.execute(
+            "SELECT id FROM subtitle_presets WHERE LOWER(name) = LOWER(?) AND id != ?",
+            (clean_name, int(target_id)),
+        ).fetchone()
+        if conflict is not None:
+            raise HTTPException(status_code=409, detail=f'A preset named "{clean_name}" already exists.')
+        _record_revision(conn, existing, note=note or "Updated")
+        next_ver = int(_row_col(existing, "version", 1) or 1) + 1
+        fav = int(payload.is_favorite) if payload.is_favorite is not None else int(_row_col(existing, "is_favorite", 0) or 0)
+        sord = int(payload.sort_order) if payload.sort_order is not None else int(_row_col(existing, "sort_order", 0) or 0)
+        conn.execute(
+            """
+            UPDATE subtitle_presets
+            SET name = ?, slug = ?, category = ?, role = ?, tags_json = ?, description = ?,
+                schema_version = ?, is_favorite = ?, sort_order = ?, version = ?, checksum = ?,
+                config_json = ?, updated_at = ?,
+                font_family = ?, font_size = ?, primary_color = ?, highlight_color = ?,
+                outline_color = ?, outline_width = ?, alignment = ?, pos_x = ?, pos_y = ?, animation_type = ?
+            WHERE id = ?
+            """,
+            (
+                clean_name, slug, category, role, tags_json, description,
+                schema_version, fav, sord, next_ver, checksum,
+                cfg_json, now_iso, *leg, int(target_id),
+            ),
+        )
+        saved_id = int(target_id)
+    else:
+        existing_by_name = conn.execute(
+            "SELECT * FROM subtitle_presets WHERE LOWER(name) = LOWER(?)",
+            (clean_name,),
+        ).fetchone()
+        if existing_by_name is not None:
+            if not (replace_existing or payload.replace_existing):
+                raise HTTPException(
+                    status_code=409,
+                    detail=f'A preset named "{clean_name}" already exists. Choose a different name or update it.',
+                )
+            _record_revision(conn, existing_by_name, note=note or "Overwritten")
+            saved_id = int(existing_by_name["id"])
+            next_ver = int(_row_col(existing_by_name, "version", 1) or 1) + 1
+            fav = int(payload.is_favorite) if payload.is_favorite is not None else int(_row_col(existing_by_name, "is_favorite", 0) or 0)
+            sord = int(payload.sort_order) if payload.sort_order is not None else int(_row_col(existing_by_name, "sort_order", 0) or 0)
             conn.execute(
                 """
                 UPDATE subtitle_presets
-                SET name = ?, slug = ?, category = ?, role = ?, tags_json = ?, description = ?,
-                    config_json = ?, updated_at = CURRENT_TIMESTAMP,
+                SET slug = ?, category = ?, role = ?, tags_json = ?, description = ?,
+                    schema_version = ?, is_favorite = ?, sort_order = ?, version = ?, checksum = ?,
+                    config_json = ?, updated_at = ?,
                     font_family = ?, font_size = ?, primary_color = ?, highlight_color = ?,
                     outline_color = ?, outline_width = ?, alignment = ?, pos_x = ?, pos_y = ?, animation_type = ?
                 WHERE id = ?
                 """,
-                (clean_name, slug, category, role, tags_json, description, cfg_json, *leg, int(target_id)),
+                (
+                    slug, category, role, tags_json, description,
+                    schema_version, fav, sord, next_ver, checksum,
+                    cfg_json, now_iso, *leg, saved_id,
+                ),
             )
-            saved_id = int(target_id)
         else:
-            existing_by_name = conn.execute(
-                "SELECT id FROM subtitle_presets WHERE LOWER(name) = LOWER(?)",
-                (clean_name,),
-            ).fetchone()
-            if existing_by_name is not None:
-                saved_id = int(existing_by_name["id"])
-                conn.execute(
-                    """
-                    UPDATE subtitle_presets
-                    SET slug = ?, category = ?, role = ?, tags_json = ?, description = ?,
-                        config_json = ?, updated_at = CURRENT_TIMESTAMP,
-                        font_family = ?, font_size = ?, primary_color = ?, highlight_color = ?,
-                        outline_color = ?, outline_width = ?, alignment = ?, pos_x = ?, pos_y = ?, animation_type = ?
-                    WHERE id = ?
-                    """,
-                    (slug, category, role, tags_json, description, cfg_json, *leg, saved_id),
+            row_uuid = (payload.uuid or "").strip() or uuid.uuid4().hex
+            fav = int(bool(payload.is_favorite)) if payload.is_favorite is not None else 0
+            sord = int(payload.sort_order) if payload.sort_order is not None else 100
+            cur = conn.execute(
+                """
+                INSERT INTO subtitle_presets (
+                    uuid, schema_version, name, slug, category, role, tags_json, description,
+                    is_builtin, is_favorite, sort_order, version, checksum, config_json,
+                    created_at, updated_at,
+                    font_family, font_size, primary_color, highlight_color,
+                    outline_color, outline_width, alignment, pos_x, pos_y, animation_type
                 )
-            else:
-                cur = conn.execute(
-                    """
-                    INSERT INTO subtitle_presets (
-                        name, slug, category, role, tags_json, description, is_builtin, config_json,
-                        font_family, font_size, primary_color, highlight_color,
-                        outline_color, outline_width, alignment, pos_x, pos_y, animation_type
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (clean_name, slug, category, role, tags_json, description, cfg_json, *leg),
-                )
-                saved_id = int(cur.lastrowid)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    row_uuid, schema_version, clean_name, slug, category, role, tags_json, description,
+                    fav, sord, checksum, cfg_json, now_iso, now_iso, *leg,
+                ),
+            )
+            saved_id = int(cur.lastrowid)
 
-        row = conn.execute("SELECT * FROM subtitle_presets WHERE id = ?", (saved_id,)).fetchone()
+    row = conn.execute("SELECT * FROM subtitle_presets WHERE id = ?", (saved_id,)).fetchone()
+    rev_row = conn.execute(
+        "SELECT COUNT(*) AS cnt FROM subtitle_preset_revisions WHERE preset_id = ?",
+        (saved_id,),
+    ).fetchone()
     assert row is not None
-    return _row_to_preset_dict(row)
+    return _row_to_preset_dict(row, revision_count=int(rev_row["cnt"]) if rev_row else 0)
+
+
+def save_preset(payload: SubtitlePresetUpsert, preset_id: int | None = None) -> dict[str, Any]:
+    ensure_v3_presets_seeded()
+    with get_connection() as conn:
+        return _save_preset_in_conn(conn, payload, preset_id=preset_id, replace_existing=payload.replace_existing)
+
+
+def toggle_favorite(preset_id: int, value: bool | None = None) -> dict[str, Any]:
+    ensure_v3_presets_seeded()
+    with get_connection() as conn:
+        row = conn.execute("SELECT * FROM subtitle_presets WHERE id = ?", (int(preset_id),)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Subtitle preset not found.")
+        next_val = (0 if int(_row_col(row, "is_favorite", 0) or 0) else 1) if value is None else (1 if value else 0)
+        conn.execute(
+            "UPDATE subtitle_presets SET is_favorite = ?, updated_at = ? WHERE id = ?",
+            (next_val, _utc_now_iso(), int(preset_id)),
+        )
+        updated = conn.execute("SELECT * FROM subtitle_presets WHERE id = ?", (int(preset_id),)).fetchone()
+        rev_row = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM subtitle_preset_revisions WHERE preset_id = ?",
+            (int(preset_id),),
+        ).fetchone()
+    assert updated is not None
+    return _row_to_preset_dict(updated, revision_count=int(rev_row["cnt"]) if rev_row else 0)
+
+
+def list_revisions(preset_id: int) -> list[dict[str, Any]]:
+    ensure_v3_presets_seeded()
+    with get_connection() as conn:
+        exists = conn.execute("SELECT id FROM subtitle_presets WHERE id = ?", (int(preset_id),)).fetchone()
+        if exists is None:
+            raise HTTPException(status_code=404, detail="Subtitle preset not found.")
+        rows = conn.execute(
+            """
+            SELECT id, preset_id, version, name, category, role, checksum, note, created_at
+            FROM subtitle_preset_revisions
+            WHERE preset_id = ?
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (int(preset_id), MAX_REVISIONS_PER_PRESET),
+        ).fetchall()
+    return [
+        {
+            "id": int(r["id"]),
+            "preset_id": int(r["preset_id"]),
+            "version": int(r["version"]),
+            "name": str(r["name"]),
+            "category": str(r["category"] or ""),
+            "role": str(r["role"] or ""),
+            "checksum": str(r["checksum"] or ""),
+            "note": str(r["note"] or ""),
+            "created_at": str(r["created_at"] or ""),
+        }
+        for r in rows
+    ]
+
+
+def restore_revision(preset_id: int, revision_id: int) -> dict[str, Any]:
+    ensure_v3_presets_seeded()
+    with get_connection() as conn:
+        rev = conn.execute(
+            "SELECT * FROM subtitle_preset_revisions WHERE id = ? AND preset_id = ?",
+            (int(revision_id), int(preset_id)),
+        ).fetchone()
+        if rev is None:
+            raise HTTPException(status_code=404, detail="Preset revision not found.")
+        try:
+            cfg = json.loads(str(rev["config_json"] or "{}"))
+            tags = json.loads(str(rev["tags_json"] or "[]"))
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail="Stored revision JSON is corrupted.") from exc
+        payload = SubtitlePresetUpsert(
+            schema_version=str(rev["schema_version"] or PRESET_SCHEMA_VERSION),
+            name=str(rev["name"]),
+            category=str(rev["category"] or ""),
+            role=str(rev["role"] or ""),
+            tags=tags if isinstance(tags, list) else [],
+            description=str(rev["description"] or ""),
+            config=cfg if isinstance(cfg, dict) else {},
+        )
+        return _save_preset_in_conn(conn, payload, preset_id=int(preset_id), note=f"Before restoring v{rev['version']}")
 
 
 def duplicate_preset(preset_id: int, new_name: str = "") -> dict[str, Any]:
@@ -283,12 +517,13 @@ def duplicate_preset(preset_id: int, new_name: str = "") -> dict[str, Any]:
         candidate = f"{src['name']} Copy {suffix}"
         suffix += 1
     payload = SubtitlePresetUpsert(
+        schema_version=src["schema_version"],
         name=candidate,
         category=src["category"],
         role=src["role"],
         tags=src["tags"],
         description=src["description"],
-        config=SubtitleStyleConfig.model_validate(src["config"]),
+        config=src["config"],
     )
     return save_preset(payload)
 
@@ -301,65 +536,3 @@ def delete_preset(preset_id: int) -> dict[str, Any]:
             raise HTTPException(status_code=404, detail="Subtitle preset not found.")
         conn.execute("DELETE FROM subtitle_presets WHERE id = ?", (int(preset_id),))
     return {"deleted": True, "id": int(preset_id), "name": str(row["name"])}
-
-
-def export_presets_json(preset_ids: list[int] | None = None) -> dict[str, Any]:
-    all_items = list_presets()
-    if preset_ids:
-        wanted = set(preset_ids)
-        all_items = [p for p in all_items if p["id"] in wanted]
-    clean_items = [
-        {
-            "schema_version": PRESET_SCHEMA_VERSION,
-            "name": p["name"],
-            "category": p["category"],
-            "role": p["role"],
-            "tags": p["tags"],
-            "description": p["description"],
-            "config": {k: v for k, v in p["config"].items() if k != "preset_id"},
-        }
-        for p in all_items
-    ]
-    return {"schema_version": PRESET_SCHEMA_VERSION, "count": len(clean_items), "presets": clean_items}
-
-
-def import_presets_json(raw_payload: Any, replace_existing: bool = True) -> dict[str, Any]:
-    ensure_v3_presets_seeded()
-    if isinstance(raw_payload, str):
-        try:
-            raw_payload = json.loads(raw_payload)
-        except json.JSONDecodeError as exc:
-            raise HTTPException(status_code=400, detail=f"Invalid JSON syntax: {exc}") from exc
-
-    if isinstance(raw_payload, dict) and isinstance(raw_payload.get("presets"), list):
-        items = raw_payload["presets"]
-    elif isinstance(raw_payload, list):
-        items = raw_payload
-    elif isinstance(raw_payload, dict):
-        items = [raw_payload]
-    else:
-        raise HTTPException(status_code=400, detail="Provide a preset JSON object or an array of presets.")
-
-    if not items:
-        raise HTTPException(status_code=400, detail="No presets found in JSON payload.")
-
-    existing_names = {p["name"].lower() for p in list_presets()}
-    imported: list[dict[str, Any]] = []
-    for idx, entry in enumerate(items[:50]):
-        if not isinstance(entry, dict):
-            raise HTTPException(status_code=400, detail=f"Preset item #{idx + 1} must be a JSON object.")
-        try:
-            model = SubtitlePresetUpsert.model_validate(entry)
-        except Exception as exc:
-            raise HTTPException(status_code=400, detail=f"Preset #{idx + 1} validation failed: {exc}") from exc
-        if not replace_existing and model.name.strip().lower() in existing_names:
-            base = model.name.strip()
-            n = 2
-            while f"{base} ({n})".lower() in existing_names:
-                n += 1
-            model.name = f"{base} ({n})"
-        saved = save_preset(model)
-        existing_names.add(saved["name"].lower())
-        imported.append(saved)
-
-    return {"imported_count": len(imported), "presets": imported}

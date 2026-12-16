@@ -1,62 +1,129 @@
 import { useRef, useState } from 'react'
-import { Upload } from 'lucide-react'
+import { Plus, Upload, X } from 'lucide-react'
 import { Button, Input, Select } from '@fstudio/sdk'
+import { isEmptyValue } from './subtitleUtils.js'
+
+const HEX6_RE = /^#[0-9a-fA-F]{6}$/
+const HEX3_RE = /^#[0-9a-fA-F]{3}$/
+
+function toPickerHex(val, fallback) {
+  const tryVal = (v) => {
+    if (typeof v !== 'string') return null
+    const s = v.trim()
+    if (HEX6_RE.test(s)) return s.toLowerCase()
+    if (HEX3_RE.test(s)) return `#${s[1]}${s[1]}${s[2]}${s[2]}${s[3]}${s[3]}`.toLowerCase()
+    return null
+  }
+  return tryVal(val) || tryVal(fallback) || '#ffffff'
+}
 
 function RangeControl({ field, value, onChange }) {
   const step = field.step ?? 1
-  const numVal = value ?? field.default ?? 0
+  const min = field.min ?? 0
+  const max = field.max ?? 100
+  const empty = isEmptyValue(value)
+  const numeric = empty ? Number(field.default ?? min) : Number(value)
+  const safeSliderVal = Number.isFinite(numeric) ? Math.max(min, Math.min(max, numeric)) : min
+
   return (
-    <label className="space-y-0.5 text-[11px] text-ink-2">
-      <div className="flex justify-between gap-2">
-        <span className="truncate">{field.label}</span>
-        <span className="font-mono text-ink shrink-0">
-          {numVal}
-          {field.suffix || ''}
+    <div className="space-y-1 text-[11px] text-ink-2 min-w-0">
+      <div className="flex items-center justify-between gap-1.5">
+        <span className="truncate" title={field.hint || field.label}>
+          {field.label}
         </span>
+        <div className="flex items-center gap-0.5 shrink-0">
+          {empty ? (
+            <span className="font-mono text-[10px] text-ink-muted italic">empty</span>
+          ) : (
+            <>
+              <span className="font-mono text-[10px] text-ink tabular-nums">
+                {value}
+                {field.suffix || ''}
+              </span>
+              <button
+                type="button"
+                onClick={() => onChange('')}
+                className="p-0.5 rounded-[var(--radius-xs)] text-ink-muted hover:text-danger cursor-pointer"
+                title={`Clear ${field.label} to empty ("")`}
+                aria-label={`Clear ${field.label}`}
+              >
+                <X className="w-2.5 h-2.5" />
+              </button>
+            </>
+          )}
+        </div>
       </div>
       <input
         type="range"
-        min={field.min ?? 0}
-        max={field.max ?? 100}
+        min={min}
+        max={max}
         step={step}
-        value={numVal}
+        value={safeSliderVal}
         onChange={(e) =>
           onChange(step < 1 ? parseFloat(e.target.value) : parseInt(e.target.value, 10))
         }
-        className="w-full studio-range"
+        className={`w-full studio-range transition-opacity ${empty ? 'opacity-40 hover:opacity-80' : ''}`}
       />
-    </label>
+    </div>
   )
 }
 
-function ColorControl({ field, value, onChange }) {
-  const hex = value || field.default || '#FFFFFF'
+function ColorControl({ field, value, onChange, onRemove = null }) {
+  const empty = isEmptyValue(value)
+  const pickerVal = toPickerHex(value, field.default)
+
   return (
-    <label className="flex items-center justify-between gap-2 rounded-[var(--radius-xs)] border border-line-subtle bg-input px-2 py-1 text-[11px] text-ink-2 cursor-pointer">
+    <div className="flex items-center justify-between gap-1.5 rounded-[var(--radius-xs)] border border-line-subtle bg-input px-2 py-1 text-[11px] text-ink-2 min-w-0">
       <span className="truncate">{field.label}</span>
-      <div className="flex items-center gap-1.5 shrink-0">
-        <span className="font-mono text-[10px] text-ink-muted">{hex}</span>
-        <input
-          type="color"
-          value={hex}
-          onChange={(e) => onChange(e.target.value)}
-          className="w-5 h-5 rounded cursor-pointer bg-transparent border-0"
-        />
+      <div className="flex items-center gap-1 shrink-0">
+        {empty ? (
+          <span className="font-mono text-[10px] text-ink-muted italic">empty</span>
+        ) : (
+          <span className="font-mono text-[10px] text-ink uppercase">{String(value).trim()}</span>
+        )}
+        <label className="relative w-5 h-5 shrink-0 cursor-pointer" title={empty ? `Pick ${field.label}` : `Change ${field.label}`}>
+          <span
+            aria-hidden="true"
+            style={empty ? undefined : { backgroundColor: pickerVal }}
+            className={`block w-5 h-5 rounded-[var(--radius-xs)] border ${
+              empty ? 'border-dashed border-line-strong bg-surface' : 'border-line'
+            }`}
+          />
+          <input
+            type="color"
+            value={pickerVal}
+            onChange={(e) => onChange(e.target.value.toUpperCase())}
+            className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+            aria-label={field.label}
+          />
+        </label>
+        {(!empty || onRemove) && (
+          <button
+            type="button"
+            onClick={() => (onRemove ? onRemove() : onChange(''))}
+            className="p-0.5 rounded-[var(--radius-xs)] text-ink-muted hover:text-danger cursor-pointer"
+            title={onRemove ? 'Remove gradient stop' : `Clear ${field.label} to empty ("")`}
+            aria-label={onRemove ? `Remove ${field.label}` : `Clear ${field.label}`}
+          >
+            <X className="w-2.5 h-2.5" />
+          </button>
+        )}
       </div>
-    </label>
+    </div>
   )
 }
 
 function ToggleControl({ field, value, onChange }) {
+  const checked = value === true
   return (
-    <label className="inline-flex items-center gap-1.5 text-[11px] text-ink cursor-pointer select-none py-1">
+    <label className="inline-flex items-center gap-1.5 text-[11px] text-ink cursor-pointer select-none py-1 min-w-0">
       <input
         type="checkbox"
-        checked={Boolean(value ?? field.default)}
+        checked={checked}
         onChange={(e) => onChange(e.target.checked)}
-        className="accent-current cursor-pointer"
+        className="accent-current cursor-pointer shrink-0"
       />
-      <span className="truncate">{field.label}</span>
+      <span className={`truncate ${checked ? 'text-ink' : 'text-ink-2'}`}>{field.label}</span>
     </label>
   )
 }
@@ -96,7 +163,7 @@ export default function DynamicStyleTab({
   if (!tabSpec?.sections?.length) return null
 
   return (
-    <div className="space-y-2.5">
+    <div className="@container space-y-2.5">
       {tabSpec.sections.map((section) => {
         const secData = style?.[section.id] || {}
         const visibleFields = (section.fields || []).filter((f) =>
@@ -106,7 +173,7 @@ export default function DynamicStyleTab({
         return (
           <div
             key={section.id}
-            className="rounded-[var(--radius-sm)] border border-line-subtle bg-surface p-2.5 space-y-2.5"
+            className="rounded-[var(--radius-sm)] border border-line-subtle bg-surface p-3 space-y-2.5"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] font-semibold text-ink">{section.title}</span>
@@ -126,13 +193,13 @@ export default function DynamicStyleTab({
                     loading={uploading}
                     onClick={() => fileRef.current?.click()}
                   >
-                    Upload .TTF / .OTF Font
+                    Upload .TTF / .OTF
                   </Button>
                 </div>
               )}
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 items-end">
+            <div className="grid grid-cols-1 @[380px]:grid-cols-2 @[600px]:grid-cols-3 gap-2.5 items-end">
               {visibleFields.map((field) => {
                 const val = secData[field.key]
                 const setVal = (next) => onPatch(section.id, { [field.key]: next })
@@ -150,27 +217,54 @@ export default function DynamicStyleTab({
                 }
 
                 if (field.type === 'gradient') {
-                  const arr = Array.isArray(val) && val.length >= 2 ? val : field.default || ['#FFFFFF', '#22D3EE']
+                  const stops = Array.isArray(val) ? val : []
                   return (
-                    <div key={field.key} className="col-span-2 grid grid-cols-2 gap-2">
-                      <ColorControl
-                        field={{ ...field, label: 'Gradient Start' }}
-                        value={arr[0]}
-                        onChange={(c) => setVal([c, arr[1]])}
-                      />
-                      <ColorControl
-                        field={{ ...field, label: 'Gradient End' }}
-                        value={arr[1]}
-                        onChange={(c) => setVal([arr[0], c])}
-                      />
+                    <div key={field.key} className="col-span-full space-y-1.5">
+                      <div className="flex items-center justify-between gap-2 text-[10px] text-ink-2">
+                        <span>
+                          {field.label}{' '}
+                          <span className="font-mono text-ink-muted">({stops.length} stops)</span>
+                        </span>
+                        {stops.length < 4 && (
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            icon={Plus}
+                            onClick={() => setVal([...stops, ''])}
+                          >
+                            Add Stop
+                          </Button>
+                        )}
+                      </div>
+                      {stops.length === 0 ? (
+                        <div className="rounded-[var(--radius-xs)] border border-dashed border-line-subtle bg-input px-2.5 py-1.5 text-[10px] text-ink-muted italic">
+                          Empty gradient array ([]) — click Add Stop to add colors.
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 @[380px]:grid-cols-2 @[600px]:grid-cols-3 gap-2">
+                          {stops.map((stopHex, sIdx) => (
+                            <ColorControl
+                              key={`${field.key}-${sIdx}`}
+                              field={{ ...field, label: `Stop ${sIdx + 1}` }}
+                              value={stopHex}
+                              onChange={(c) => {
+                                const next = [...stops]
+                                next[sIdx] = c
+                                setVal(next)
+                              }}
+                              onRemove={() => setVal(stops.filter((_, i) => i !== sIdx))}
+                            />
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )
                 }
 
                 if (field.type === 'font') {
-                  const curFont = val || field.default || 'DejaVu Sans'
+                  const curFont = isEmptyValue(val) ? '' : String(val)
                   return (
-                    <label key={field.key} className="space-y-0.5 text-[10px] text-ink-2">
+                    <label key={field.key} className="space-y-0.5 text-[10px] text-ink-2 min-w-0">
                       <span>{field.label}</span>
                       <Select
                         size="xs"
@@ -178,7 +272,8 @@ export default function DynamicStyleTab({
                         onChange={(e) => setVal(e.target.value)}
                         className="w-full"
                       >
-                        {!(fonts || []).some((f) => f.family === curFont) && (
+                        <option value="">— Empty —</option>
+                        {curFont !== '' && !(fonts || []).some((f) => f.family === curFont) && (
                           <option value={curFont}>{curFont}</option>
                         )}
                         {(fonts || []).map((f) => (
@@ -193,32 +288,42 @@ export default function DynamicStyleTab({
                 }
 
                 if (field.type === 'ref_res') {
-                  const refKey = `${secData.reference_width || 1920}x${secData.reference_height || 1080}`
+                  const rw = secData.reference_width
+                  const rh = secData.reference_height
+                  const refKey = !isEmptyValue(rw) && !isEmptyValue(rh) ? `${rw}x${rh}` : ''
+                  const known = new Set(['1920x1080', '1080x1920', '1080x1080', '1080x1350'])
                   return (
-                    <label key={field.key} className="space-y-0.5 text-[10px] text-ink-2">
+                    <label key={field.key} className="space-y-0.5 text-[10px] text-ink-2 min-w-0">
                       <span>{field.label}</span>
                       <Select
                         size="xs"
                         value={refKey}
                         onChange={(e) => {
-                          const [rw, rh] = e.target.value.split('x').map((n) => parseInt(n, 10))
-                          onPatch(section.id, { reference_width: rw, reference_height: rh })
+                          if (!e.target.value) {
+                            onPatch(section.id, { reference_width: '', reference_height: '' })
+                            return
+                          }
+                          const [nw, nh] = e.target.value.split('x').map((n) => parseInt(n, 10))
+                          onPatch(section.id, { reference_width: nw, reference_height: nh })
                         }}
                         className="w-full"
                       >
+                        <option value="">— Empty —</option>
+                        {refKey !== '' && !known.has(refKey) && <option value={refKey}>{refKey}</option>}
                         <option value="1920x1080">1920×1080 (16:9 Ref)</option>
                         <option value="1080x1920">1080×1920 (9:16 Ref)</option>
                         <option value="1080x1080">1080×1080 (1:1 Ref)</option>
+                        <option value="1080x1350">1080×1350 (4:5 Ref)</option>
                       </Select>
                     </label>
                   )
                 }
 
                 if (field.type === 'select') {
-                  const curVal = val ?? field.default ?? ''
+                  const curVal = isEmptyValue(val) ? '' : String(val)
                   const opts = field.options || []
                   return (
-                    <label key={field.key} className="space-y-0.5 text-[10px] text-ink-2" title={field.hint || ''}>
+                    <label key={field.key} className="space-y-0.5 text-[10px] text-ink-2 min-w-0" title={field.hint || ''}>
                       <span>{field.label}</span>
                       <Select
                         size="xs"
@@ -226,7 +331,8 @@ export default function DynamicStyleTab({
                         onChange={(e) => setVal(e.target.value)}
                         className="w-full"
                       >
-                        {!opts.some((o) => o.value === curVal) && curVal !== '' && (
+                        <option value="">— Empty —</option>
+                        {curVal !== '' && !opts.some((o) => o.value === curVal) && (
                           <option value={curVal}>{curVal}</option>
                         )}
                         {opts.map((o) => (
@@ -240,13 +346,13 @@ export default function DynamicStyleTab({
                 }
 
                 return (
-                  <label key={field.key} className="space-y-0.5 text-[10px] text-ink-2">
+                  <label key={field.key} className="space-y-0.5 text-[10px] text-ink-2 min-w-0">
                     <span>{field.label}</span>
                     <Input
                       size="xs"
-                      value={val ?? field.default ?? ''}
+                      value={val ?? ''}
                       onChange={(e) => setVal(e.target.value)}
-                      placeholder={field.placeholder || ''}
+                      placeholder="empty"
                       className="w-full"
                     />
                   </label>

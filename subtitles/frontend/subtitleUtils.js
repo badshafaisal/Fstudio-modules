@@ -110,6 +110,119 @@ function isPlainObj(v) {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v)
 }
 
+export function isEmptyValue(v) {
+  return v === null || v === undefined || (typeof v === 'string' && v.trim() === '')
+}
+
+export function stripInternalStyleKeys(raw) {
+  if (!isPlainObj(raw)) return {}
+  const out = structuredClone(raw)
+  delete out.preset_id
+  delete out.preset_name
+  delete out.__resolved_v3
+  return out
+}
+
+export function cloneRawStyle(raw) {
+  if (!isPlainObj(raw)) return {}
+  return stripInternalStyleKeys(raw)
+}
+
+export function buildEmptyPresetMeta() {
+  return {
+    name: '',
+    category: '',
+    role: '',
+    tags: [],
+    description: '',
+  }
+}
+
+export function buildEmptyStyleV3(styleSchema = null) {
+  if (isPlainObj(styleSchema?.empty_template?.config)) {
+    return structuredClone(styleSchema.empty_template.config)
+  }
+  const out = {}
+  const tabs = styleSchema?.tabs || []
+  if (tabs.length > 0) {
+    for (const tab of tabs) {
+      for (const sec of tab.sections || []) {
+        const bucket = (out[sec.id] = out[sec.id] || {})
+        for (const fld of sec.fields || []) {
+          if (fld.type === 'ref_res') {
+            bucket.reference_width = ''
+            bucket.reference_height = ''
+          } else if (fld.type === 'toggle') {
+            bucket[fld.key] = false
+          } else if (fld.type === 'gradient') {
+            bucket[fld.key] = []
+          } else {
+            bucket[fld.key] = ''
+          }
+        }
+      }
+    }
+    if (out.layout) {
+      if (!('alignment' in out.layout)) out.layout.alignment = ''
+      if (!('anchor' in out.layout)) out.layout.anchor = ''
+    }
+    return out
+  }
+  // Fallback derived directly from DEFAULT_STYLE_V3 structure when schema hasn't loaded yet
+  for (const [secKey, secVal] of Object.entries(DEFAULT_STYLE_V3)) {
+    if (!isPlainObj(secVal)) continue
+    const bucket = {}
+    for (const [k, v] of Object.entries(secVal)) {
+      if (typeof v === 'boolean') bucket[k] = false
+      else if (Array.isArray(v)) bucket[k] = []
+      else bucket[k] = ''
+    }
+    out[secKey] = bucket
+  }
+  return out
+}
+
+const NONE_WHEN_EMPTY = new Set([
+  'typography.text_transform',
+  'backdrop.mode',
+  'motion.enter_type',
+  'motion.exit_type',
+  'motion.ambient_effect',
+])
+
+const RENDER_NEUTRAL_FALLBACK = {
+  ...DEFAULT_STYLE_V3,
+  layout: {
+    ...DEFAULT_STYLE_V3.layout,
+    reference_width: 1920,
+    reference_height: 1080,
+    alignment: 2,
+    pos_x: 0.5,
+    pos_y: 0.84,
+  },
+}
+
+export function isStyleMostlyEmpty(raw) {
+  if (!isPlainObj(raw)) return true
+  for (const [secKey, secVal] of Object.entries(raw)) {
+    if (secKey === 'preset_id' || secKey === 'preset_name' || secKey === '__resolved_v3') continue
+    if (!isPlainObj(secVal)) {
+      if (!isEmptyValue(secVal) && secVal !== false) return false
+      continue
+    }
+    for (const v of Object.values(secVal)) {
+      if (Array.isArray(v)) {
+        if (v.some((item) => !isEmptyValue(item))) return false
+      } else if (typeof v === 'boolean') {
+        if (v === true) return false
+      } else if (!isEmptyValue(v)) {
+        return false
+      }
+    }
+  }
+  return true
+}
+
 export function deepMergePreservingExtras(defaults, incoming) {
   const out = structuredClone(defaults || {})
   if (!isPlainObj(incoming)) return out
@@ -148,11 +261,61 @@ export function normalizeStyleV3(raw, schemaDefaults = null) {
   return deepMergePreservingExtras(baseDefaults, raw)
 }
 
+/**
+ * Single source of truth for resolving an authored (possibly sparse/empty-valued) preset config
+ * into a complete render-safe style object. Mirrors backend `prepare_render_style_dict` 1:1.
+ * NEVER mutates or replaces the authored raw object shown in JSON / Customize UI.
+ */
+export function resolveRenderStyle(raw, schemaDefaults = null) {
+  if (raw?.__resolved_v3) return raw
+  const baseDefaults = schemaDefaults
+    ? deepMergePreservingExtras(RENDER_NEUTRAL_FALLBACK, schemaDefaults)
+    : structuredClone(RENDER_NEUTRAL_FALLBACK)
+  const merged = normalizeStyleV3(raw, baseDefaults)
+
+  for (const [secKey, defSec] of Object.entries(baseDefaults)) {
+    if (!isPlainObj(defSec)) continue
+    const sec = merged[secKey]
+    if (!isPlainObj(sec)) {
+      merged[secKey] = structuredClone(defSec)
+      continue
+    }
+    for (const [k, defVal] of Object.entries(defSec)) {
+      const val = sec[k]
+      if (typeof defVal === 'boolean') {
+        sec[k] = isEmptyValue(val) ? false : Boolean(val)
+      } else if (Array.isArray(defVal)) {
+        const valid = Array.isArray(val) ? val.filter((c) => typeof c === 'string' && c.trim() !== '') : []
+        if (valid.length >= 2) {
+          sec[k] = valid.slice(0, 4)
+        } else {
+          const primary = !isEmptyValue(sec.primary_color) ? sec.primary_color : defVal[0] || '#FFFFFF'
+          sec[k] = valid.length === 1 ? [valid[0], valid[0]] : [primary, primary]
+        }
+      } else if (NONE_WHEN_EMPTY.has(`${secKey}.${k}`)) {
+        sec[k] = isEmptyValue(val) ? 'none' : val
+      } else if (typeof defVal === 'number') {
+        if (isEmptyValue(val)) {
+          sec[k] = defVal
+        } else {
+          const num = Number(val)
+          sec[k] = Number.isFinite(num) ? num : defVal
+        }
+      } else if (isEmptyValue(val)) {
+        sec[k] = defVal
+      }
+    }
+  }
+  Object.defineProperty(merged, '__resolved_v3', { value: true, enumerable: false })
+  return merged
+}
+
 export function resolveEffectiveCueStyle(baseStyle, cue, presetsById) {
-  let eff =
+  const chosenRaw =
     cue?.preset_id != null && presetsById?.has(cue.preset_id)
-      ? normalizeStyleV3(presetsById.get(cue.preset_id).config)
-      : normalizeStyleV3(baseStyle)
+      ? presetsById.get(cue.preset_id).config
+      : baseStyle
+  const eff = structuredClone(resolveRenderStyle(chosenRaw))
 
   const ov = cue?.override
   if (ov) {
@@ -327,6 +490,31 @@ export function isCueRenderedInRanges(seg, renderRanges) {
   const active = (renderRanges || []).filter((r) => r.enabled && Number(r.end) > Number(r.start))
   if (!active.length) return true
   return active.some((r) => Math.min(Number(seg.end), Number(r.end)) - Math.max(Number(seg.start), Number(r.start)) >= 0.04)
+}
+
+export function formatApiError(data, fallback = 'Request failed') {
+  const detail = data?.detail
+  if (!detail) return fallback
+  if (typeof detail === 'string') return detail
+  if (Array.isArray(detail)) {
+    const isStaleBlankReject =
+      detail.length >= 5 &&
+      detail.some((d) => d?.input === '' && /int_parsing|float_parsing|decimal_parsing/i.test(String(d?.type || '')))
+    if (isStaleBlankReject) {
+      return 'Backend is still running the previous Subtitle Studio module. Restart Fstudio (sidebar Restart button or re-run run_gpu.sh) to load the v3.1.0 backend.'
+    }
+    const parts = detail.slice(0, 4).map((d) => {
+      if (typeof d === 'string') return d
+      const loc = Array.isArray(d?.loc) ? d.loc.filter((x) => x !== 'body').join('.') : ''
+      const msg = d?.msg || d?.message || JSON.stringify(d)
+      return loc ? `${loc}: ${msg}` : msg
+    })
+    return detail.length > 4 ? `${parts.join(' · ')} (+${detail.length - 4} more)` : parts.join(' · ')
+  }
+  if (typeof detail === 'object') {
+    return detail.message || detail.msg || JSON.stringify(detail)
+  }
+  return String(detail)
 }
 
 export function formatClock(sec) {

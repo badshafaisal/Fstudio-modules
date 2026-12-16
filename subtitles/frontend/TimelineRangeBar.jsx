@@ -63,13 +63,13 @@ export default function TimelineRangeBar({
   const playheadPct = Math.max(0, Math.min(100, (currentTime / totalDur) * 100))
 
   return (
-    <div className="rounded-[var(--radius-sm)] border border-line-subtle bg-input p-2 space-y-1.5">
+    <div className="@container shrink-0 min-w-0 rounded-[var(--radius-sm)] border border-line-subtle bg-input p-2 space-y-1.5">
       {/* Header Row: Selective Render Controls */}
       <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
         <div className="flex items-center gap-1.5 text-ink-2">
-          <Scissors className="w-3 h-3 text-accent" />
-          <span className="font-medium text-ink">Render Ranges</span>
-          <span className="text-ink-muted hidden sm:inline">
+          <Scissors className="w-3 h-3 text-accent shrink-0" />
+          <span className="font-medium text-ink whitespace-nowrap">Render Ranges</span>
+          <span className="text-ink-muted hidden @[390px]:inline whitespace-nowrap">
             {ranges.length === 0 ? '(All enabled lines)' : `(${ranges.filter((r) => r.enabled).length} active)`}
           </span>
         </div>
@@ -90,7 +90,9 @@ export default function TimelineRangeBar({
               type="button"
               onClick={() => onSetTimelineMode?.('full_sync')}
               className={`px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[10px] cursor-pointer transition-colors ${
-                timelineMode === 'full_sync' ? 'bg-accent-solid text-stage font-medium' : 'text-ink-muted hover:text-ink'
+                timelineMode === 'full_sync'
+                  ? 'bg-accent-solid text-[var(--text-on-accent)] font-medium'
+                  : 'text-ink-muted hover:text-ink'
               }`}
               title="Full video duration with transparent gaps (drop at 00:00 on DaVinci V2)"
             >
@@ -100,7 +102,9 @@ export default function TimelineRangeBar({
               type="button"
               onClick={() => onSetTimelineMode?.('trimmed_slice')}
               className={`px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[10px] cursor-pointer transition-colors ${
-                timelineMode === 'trimmed_slice' ? 'bg-accent-solid text-stage font-medium' : 'text-ink-muted hover:text-ink'
+                timelineMode === 'trimmed_slice'
+                  ? 'bg-accent-solid text-[var(--text-on-accent)] font-medium'
+                  : 'text-ink-muted hover:text-ink'
               }`}
               title="Export ONLY the selected In→Out slice starting at 00:00"
             >

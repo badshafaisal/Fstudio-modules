@@ -8,6 +8,7 @@ import {
   isCueRenderedInRanges,
   referenceScaleFactor,
   resolveEffectiveCueStyle,
+  resolveRenderStyle,
   stripWordPunctuation,
   wrapWordsIntoLines,
 } from './subtitleUtils.js'
@@ -82,7 +83,8 @@ function paintSpacedText(ctx, text, x, y, letterSp, mode = 'fill') {
  * Render one v3 cue onto an HTML5 Canvas 2D context with 1:1 parity to backend rgba_pro.
  * Returns normalized bounding box { x, y, w, h } in [0..1] for hit-testing & drag handles.
  */
-export function drawCueOnCanvas(ctx, { seg, style, currentTime, canvasW, canvasH, playing }) {
+export function drawCueOnCanvas(ctx, { seg, style: rawStyle, currentTime, canvasW, canvasH, playing }) {
+  const style = resolveRenderStyle(rawStyle)
   const sf = referenceScaleFactor(
     canvasW,
     canvasH,
@@ -418,10 +420,16 @@ export function drawCueOnCanvas(ctx, { seg, style, currentTime, canvasW, canvasH
     // Shadow & Glow pass
     const applyGlow = gl.enabled && gl.opacity > 0.01 && (gl.apply_to === 'all' || isCur || w.emphasis || w.highlight)
     if (applyGlow) {
+      const spreadPx = Math.max(0, Number(gl.spread || 0) * sf * 2)
       ctx.save()
       ctx.shadowColor = hexToRgba(gl.color, gl.opacity * mot.glowMult)
       ctx.shadowBlur = Math.max(2, Number(gl.blur || 14) * sf)
-      ctx.fillStyle = hexToRgba(gl.color, gl.opacity * 0.85)
+      ctx.fillStyle = hexToRgba(gl.color, gl.opacity * (gl.inner_core ? 0.92 : 0.72))
+      if (spreadPx > 0.5) {
+        ctx.strokeStyle = hexToRgba(gl.color, gl.opacity * 0.55)
+        ctx.lineWidth = spreadPx
+        paintSpacedText(ctx, disp, tx, ty, letterSp, 'stroke')
+      }
       paintSpacedText(ctx, disp, tx, ty, letterSp, 'fill')
       ctx.restore()
     }

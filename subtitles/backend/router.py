@@ -7,18 +7,26 @@ from .fonts_service import (
     save_uploaded_font,
 )
 from .preset_defaults import build_ai_preset_prompt_guide
-from .style_registry import get_style_schema_payload
+from .style_registry import get_empty_preset_template, get_style_schema_payload
 from .presets_repo import (
     delete_preset,
     duplicate_preset,
+    list_presets,
+    list_revisions,
+    restore_builtin_presets,
+    restore_revision,
+    save_preset,
+    toggle_favorite,
+)
+from .presets_transfer import (
     export_presets_json,
     import_presets_json,
-    list_presets,
-    save_preset,
+    validate_presets_json,
 )
 from .schemas import (
     ExportSubtitlesRequest,
     PresetImportRequest,
+    PresetValidateRequest,
     SaveDraftRequest,
     SubtitlePresetUpsert,
     TranscribeRequest,
@@ -79,8 +87,16 @@ def put_draft(payload: SaveDraftRequest) -> dict:
 def get_presets(
     role: str | None = Query(default=None),
     category: str | None = Query(default=None),
+    q: str | None = Query(default=None),
+    favorite_only: bool = Query(default=False),
 ) -> dict:
-    return {"presets": list_presets(role=role, category=category)}
+    return {"presets": list_presets(role=role, category=category, q=q, favorite_only=favorite_only)}
+
+
+@router.get("/presets/empty-template")
+def get_empty_template() -> dict:
+    """Return a completely blank v3 preset JSON template for Create New."""
+    return get_empty_preset_template()
 
 
 @router.get("/presets/schema")
@@ -94,9 +110,19 @@ def export_presets(ids: str = Query(default="")) -> dict:
     return export_presets_json(parsed_ids)
 
 
+@router.post("/presets/validate")
+def validate_presets(payload: PresetValidateRequest) -> dict:
+    return validate_presets_json(payload.payload)
+
+
 @router.post("/presets/import")
 def import_presets(payload: PresetImportRequest) -> dict:
     return import_presets_json(payload.payload, replace_existing=payload.replace_existing)
+
+
+@router.post("/presets/restore-builtins")
+def restore_builtins() -> dict:
+    return restore_builtin_presets()
 
 
 @router.post("/presets")
@@ -107,6 +133,21 @@ def create_or_update_preset(payload: SubtitlePresetUpsert) -> dict:
 @router.put("/presets/{preset_id}")
 def update_preset(preset_id: int, payload: SubtitlePresetUpsert) -> dict:
     return save_preset(payload, preset_id=preset_id)
+
+
+@router.post("/presets/{preset_id}/favorite")
+def favorite_preset(preset_id: int, value: bool | None = Query(default=None)) -> dict:
+    return toggle_favorite(preset_id, value=value)
+
+
+@router.get("/presets/{preset_id}/revisions")
+def get_preset_revisions(preset_id: int) -> dict:
+    return {"revisions": list_revisions(preset_id)}
+
+
+@router.post("/presets/{preset_id}/revisions/{revision_id}/restore")
+def restore_preset_revision(preset_id: int, revision_id: int) -> dict:
+    return restore_revision(preset_id, revision_id)
 
 
 @router.post("/presets/{preset_id}/duplicate")

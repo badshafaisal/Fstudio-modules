@@ -1,5 +1,5 @@
 from typing import Any
-from .style_registry import PRESET_SCHEMA_VERSION, build_schema_enum_summary
+from .style_registry import PRESET_SCHEMA_VERSION, build_schema_enum_summary, get_empty_preset_template
 
 # Curated cross-domain keyword -> emoji map for optional Auto Emoji Overlay
 EMOJI_KEYWORDS: dict[str, str] = {
@@ -352,10 +352,12 @@ def build_ai_preset_prompt_guide() -> dict[str, Any]:
         f'"{PRESET_SCHEMA_VERSION}". Return valid JSON (either a single preset object or a JSON array of presets).\n\n'
         "Allowed enums (auto-generated from active Fstudio schema):\n"
         f"{build_schema_enum_summary()}\n\n"
+        "Note: Empty string \"\" values, [] arrays, and false toggles are preserved verbatim as unset in the DB and UI.\n"
         "Reference example JSON:\n"
     )
     return {
         "schema_version": PRESET_SCHEMA_VERSION,
         "example_preset": sample,
+        "empty_template": get_empty_preset_template(),
         "ai_prompt_prefix": prompt_text,
     }

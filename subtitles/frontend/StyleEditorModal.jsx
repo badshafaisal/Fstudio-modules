@@ -1,58 +1,62 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { BookmarkPlus, Pause, Play, RotateCcw, Save, SlidersHorizontal } from 'lucide-react'
-import { Alert, Button, IconButton, Input, Modal, Select } from '@fstudio/sdk'
-import { drawCueOnCanvas } from './canvasRenderer.js'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { BookmarkPlus, Flame, Pause, Play, RotateCcw, Save, Scan, SlidersHorizontal, Sparkles } from 'lucide-react'
+import { Alert, Badge, Button, IconButton, Input, Modal, Select } from '@fstudio/sdk'
 import DynamicStyleTab from './DynamicStyleTab.jsx'
 import JsonAiTab from './JsonAiTab.jsx'
-import { normalizeStyleV3, PRESET_SCHEMA_VERSION } from './subtitleUtils.js'
+import SubtitleStageSurface, { STAGE_BACKGROUNDS } from './SubtitleStageSurface.jsx'
+import {
+  buildEmptyPresetMeta,
+  buildEmptyStyleV3,
+  cloneRawStyle,
+  formatClock,
+  isStyleMostlyEmpty,
+  PRESET_SCHEMA_VERSION,
+  RATIO_PRESETS,
+  stripInternalStyleKeys,
+} from './subtitleUtils.js'
 
-const STAGE_BACKGROUNDS = [
-  { id: 'checker', label: 'Alpha' },
-  { id: 'dark', label: 'Dark' },
-  { id: 'bright', label: 'Bright' },
-  { id: 'cinema', label: 'Scene' },
-]
-
-function buildSampleCue(rawText) {
-  const tokens = String(rawText || 'THIS FIRE HOOK, WORKS!')
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean)
-  const list = tokens.length ? tokens : ['THIS', 'FIRE', 'HOOK!']
-  const totalDur = Math.max(2.2, list.length * 0.65)
-  const step = totalDur / list.length
-  return {
-    id: 'sample_preview',
-    start: 0.0,
-    end: totalDur,
-    text: list.join(' '),
-    emoji: '🔥',
-    words: list.map((tok, i) => ({
-      text: tok,
-      start: Number((i * step).toFixed(3)),
-      end: Number(((i + 1) * step).toFixed(3)),
-      highlight: false,
-      emphasis: i === Math.min(1, list.length - 1),
-      marker: false,
-    })),
-  }
-}
-
-function stageBgStyle(mode) {
-  if (mode === 'dark') return { backgroundColor: '#0B0C10' }
-  if (mode === 'bright') return { backgroundColor: '#E5E7EB' }
-  if (mode === 'cinema') {
+function buildSampleDraft(rawText, rawStyle, canvasW, canvasH, { demoEmphasis, demoEmoji }) {
+  const trimmed = String(rawText ?? '').trim()
+  if (!trimmed) {
     return {
-      backgroundImage:
-        'linear-gradient(135deg, #1E293B 0%, #334155 45%, #0F172A 100%)',
+      version: 3,
+      canvas_width: canvasW,
+      canvas_height: canvasH,
+      duration: 2.0,
+      render_ranges: [],
+      style: rawStyle,
+      segments: [],
     }
   }
+  const tokens = trimmed.split(/\s+/).filter(Boolean)
+  const totalDur = Math.max(2.0, tokens.length * 0.65)
+  const step = totalDur / tokens.length
+  const emphIdx = demoEmphasis && tokens.length >= 2 ? 1 : -1
   return {
-    backgroundColor: '#16171C',
-    backgroundImage:
-      'linear-gradient(45deg, rgba(255,255,255,0.08) 25%, transparent 25%, transparent 75%, rgba(255,255,255,0.08) 75%), linear-gradient(45deg, rgba(255,255,255,0.08) 25%, transparent 25%, transparent 75%, rgba(255,255,255,0.08) 75%)',
-    backgroundPosition: '0 0, 10px 10px',
-    backgroundSize: '20px 20px',
+    version: 3,
+    canvas_width: canvasW,
+    canvas_height: canvasH,
+    duration: totalDur,
+    render_ranges: [],
+    style: rawStyle,
+    segments: [
+      {
+        id: 'sample_preview',
+        start: 0.0,
+        end: totalDur,
+        text: tokens.join(' '),
+        enabled: true,
+        emoji: demoEmoji ? '🔥' : '',
+        words: tokens.map((tok, i) => ({
+          text: tok,
+          start: Number((i * step).toFixed(3)),
+          end: Number(((i + 1) * step).toFixed(3)),
+          highlight: false,
+          emphasis: i === emphIdx,
+          marker: false,
+        })),
+      },
+    ],
   }
 }
 
@@ -64,10 +68,13 @@ export default function StyleEditorModal({
   activePreset,
   styleSchema,
   fonts,
+  canvasWidth = 0,
+  canvasHeight = 0,
   onClose,
   onApplyToDraft,
   onSavePreset,
   onImportPresetsJson,
+  onRestoreRevision,
   onUploadFont,
 }) {
   const schemaTabs = useMemo(() => styleSchema?.tabs || [], [styleSchema])
@@ -78,166 +85,141 @@ export default function StyleEditorModal({
     ],
     [schemaTabs]
   )
-  const schemaDefaults = styleSchema?.defaults || null
   const idPrefix = useId()
-  const boxRef = useRef(null)
-  const canvasRef = useRef(null)
+  const surfaceRef = useRef(null)
   const tabRefs = useRef({})
   const prevOpenRef = useRef(false)
   const startTsRef = useRef(performance.now())
 
   const [tab, setTab] = useState(initialTab)
-  const [localStyle, setLocalStyle] = useState(() => normalizeStyleV3(baseStyle))
-  const [meta, setMeta] = useState({
-    name: '',
-    category: 'Custom',
-    role: 'subtitle',
-    tags: [],
-    description: '',
-  })
-  const [sampleText, setSampleText] = useState('THIS FIRE HOOK, WORKS!')
+  const [localStyle, setLocalStyle] = useState(() => buildEmptyStyleV3(styleSchema))
+  const [meta, setMeta] = useState(buildEmptyPresetMeta)
+  const [sampleText, setSampleText] = useState('Sample subtitle text')
+  const [demoEmphasis, setDemoEmphasis] = useState(false)
+  const [demoEmoji, setDemoEmoji] = useState(false)
   const [stageBg, setStageBg] = useState('checker')
-  const [stageSize, setStageSize] = useState({ w: 680, h: 172 })
-  const [animating, setAnimating] = useState(true)
+  const [showSafeGuides, setShowSafeGuides] = useState(false)
+  const [ratioKey, setRatioKey] = useState('1080x1920')
+  const [playing, setPlaying] = useState(true)
+  const [previewTime, setPreviewTime] = useState(0)
   const [saving, setSaving] = useState(false)
   const [err, setErr] = useState('')
 
-  const sampleCue = useMemo(() => buildSampleCue(sampleText), [sampleText])
-
-  // Keep live refs so dragging sliders NEVER tears down rAF or resets animation to t=0!
-  const styleRef = useRef(localStyle)
-  styleRef.current = localStyle
-  const cueRef = useRef(sampleCue)
-  cueRef.current = sampleCue
-  const sizeRef = useRef(stageSize)
-  sizeRef.current = stageSize
-  const animRef = useRef(animating)
-  animRef.current = animating
-
-  // Initialize modal state ONLY on open transition (false -> true) so polling never resets edits
+  // Initialize modal state ONLY on open transition (false -> true) so polling never wipes edits
   useEffect(() => {
     const justOpened = open && !prevOpenRef.current
     prevOpenRef.current = open
     if (!justOpened) return
+
     const firstTabId = schemaTabs[0]?.id || 'json'
     setTab(initialTab === 'new' ? firstTabId : initialTab || firstTabId)
-    setLocalStyle(normalizeStyleV3(baseStyle, schemaDefaults))
-    setMeta({
-      name: isNewMode
-        ? `${baseStyle?.preset_name || 'Custom'} Pro`
-        : activePreset?.name || baseStyle?.preset_name || 'Custom Style',
-      category: activePreset?.category || 'Custom',
-      role: activePreset?.role || 'subtitle',
-      tags: activePreset?.tags || [],
-      description: activePreset?.description || '',
-    })
+
+    if (isNewMode) {
+      setLocalStyle(buildEmptyStyleV3(styleSchema))
+      setMeta(buildEmptyPresetMeta())
+      setSampleText('Sample subtitle text')
+      setDemoEmphasis(false)
+      setDemoEmoji(false)
+    } else {
+      // Exact raw authored config (preserves '' / false / [] verbatim; zero default injection)
+      const sourceCfg = baseStyle ? cloneRawStyle(baseStyle) : cloneRawStyle(activePreset?.config)
+      setLocalStyle(sourceCfg)
+      setMeta({
+        name: activePreset?.name ?? baseStyle?.preset_name ?? '',
+        category: activePreset?.category ?? '',
+        role: activePreset?.role ?? '',
+        tags: Array.isArray(activePreset?.tags) ? [...activePreset.tags] : [],
+        description: activePreset?.description ?? '',
+      })
+      setDemoEmoji(Boolean(sourceCfg?.decorations?.emoji_enabled))
+    }
+
+    // Match active draft canvas ratio (or preset authored reference) for 1:1 studio parity
+    const rw = Number(canvasWidth || (!isNewMode && activePreset?.config?.layout?.reference_width) || 1080)
+    const rh = Number(canvasHeight || (!isNewMode && activePreset?.config?.layout?.reference_height) || 1920)
+    const candidateKey = `${rw}x${rh}`
+    setRatioKey(RATIO_PRESETS.some((r) => r.value === candidateKey) ? candidateKey : rw > rh ? '1920x1080' : '1080x1920')
+
     startTsRef.current = performance.now()
+    setPreviewTime(0)
+    setPlaying(true)
     setErr('')
-  }, [activePreset, baseStyle, initialTab, isNewMode, open])
+  }, [activePreset, baseStyle, canvasHeight, canvasWidth, initialTab, isNewMode, open, schemaTabs, styleSchema])
 
-  // Track responsive preview container width via ResizeObserver
-  useEffect(() => {
-    if (!open) return
-    const el = boxRef.current
-    if (!el) return
-    const measure = () => {
-      const r = el.getBoundingClientRect()
-      if (r.width > 60 && r.height > 60) {
-        setStageSize({ w: Math.round(r.width), h: Math.round(r.height) })
-      }
-    }
-    measure()
-    const obs = new ResizeObserver(measure)
-    obs.observe(el)
-    return () => obs.disconnect()
-  }, [open])
+  const selectedRatio = useMemo(
+    () => RATIO_PRESETS.find((r) => r.value === ratioKey) || RATIO_PRESETS[1],
+    [ratioKey]
+  )
+  const previewW = selectedRatio.w
+  const previewH = selectedRatio.h
+  const aspect = previewW / previewH
+  const isVertical = aspect < 0.85
+  const isSquare = aspect >= 0.85 && aspect <= 1.2
 
-  // Stable 60fps Canvas preview render loop (reads refs; zero flicker on slider drag!)
+  const sampleDraft = useMemo(
+    () => buildSampleDraft(sampleText, localStyle, previewW, previewH, { demoEmphasis, demoEmoji }),
+    [demoEmoji, demoEmphasis, localStyle, previewH, previewW, sampleText]
+  )
+  const loopDur = Math.max(0.8, Number(sampleDraft.duration || 2.0))
+  const emptyStyle = useMemo(() => isStyleMostlyEmpty(localStyle), [localStyle])
+
+  const durRef = useRef(loopDur)
+  durRef.current = loopDur
+  const uiTickRef = useRef(0)
+
+  // Smooth 60fps loop calling the shared SubtitleStageSurface painter (zero duplicated canvas logic)
   useEffect(() => {
-    if (!open) return
+    if (!open || !playing) return
     let rafId = 0
-
-    const drawNow = (now) => {
-      const cv = canvasRef.current
-      const box = boxRef.current
-      const st = styleRef.current
-      const cue = cueRef.current
-      const isAnim = animRef.current
-      const measuredW = box?.clientWidth ? Math.round(box.clientWidth) : sizeRef.current.w
-      const measuredH = box?.clientHeight ? Math.round(box.clientHeight) : sizeRef.current.h
-      const pw = Math.max(200, measuredW)
-      const ph = Math.max(120, measuredH)
-
-      if (cv) {
-        if (cv.style.width !== `${pw}px` || cv.style.height !== `${ph}px`) {
-          cv.style.width = `${pw}px`
-          cv.style.height = `${ph}px`
-        }
-        const dpr = Math.min(2, window.devicePixelRatio || 1)
-        const cw = Math.round(pw * dpr)
-        const ch = Math.round(ph * dpr)
-        if (cv.width !== cw || cv.height !== ch) {
-          cv.width = cw
-          cv.height = ch
-        }
-        const ctx = cv.getContext('2d')
-        if (ctx) {
-          ctx.save()
-          ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-          ctx.clearRect(0, 0, pw, ph)
-
-          const loopDur = cue.end + 0.35
-          const tSec = isAnim
-            ? ((now - startTsRef.current) / 1000) % loopDur
-            : cue.words[Math.min(1, cue.words.length - 1)]?.start + 0.25 || 0.9
-
-          // Use a balanced preview reference height (~310px) so font_size=66 renders crisp ~36px,
-          // and EVERY slider (size, stroke, glow, extrusion, shadow, padding) scales proportionally!
-          const previewStyle = {
-            ...st,
-            layout: {
-              ...st.layout,
-              reference_width: 550,
-              reference_height: 310,
-              alignment: 5,
-              pos_x: 0.5,
-              pos_y: st.decorations?.emoji_enabled && st.decorations?.emoji_position !== 'inline' ? 0.62 : 0.52,
-            },
-          }
-
-          drawCueOnCanvas(ctx, {
-            seg: cue,
-            style: previewStyle,
-            currentTime: Math.min(cue.end - 0.02, Math.max(0, tSec)),
-            canvasW: pw,
-            canvasH: ph,
-            playing: isAnim,
-          })
-          ctx.restore()
-        }
+    const tick = (now) => {
+      const total = durRef.current + 0.35
+      const rawT = ((now - startTsRef.current) / 1000) % total
+      const clampedT = Math.min(Math.max(0, rawT), Math.max(0.01, durRef.current - 0.02))
+      surfaceRef.current?.paintFrame(clampedT, true)
+      if (now - uiTickRef.current >= 60) {
+        uiTickRef.current = now
+        setPreviewTime(clampedT)
       }
-      rafId = requestAnimationFrame(drawNow)
+      rafId = requestAnimationFrame(tick)
     }
-
-    rafId = requestAnimationFrame(drawNow)
+    rafId = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(rafId)
-  }, [open])
+  }, [open, playing])
 
-  const patchSection = (section, patch) => {
-    // Re-trigger enter motion cleanly only when user picks a different enter/exit animation
+  const patchSection = useCallback((section, patch) => {
     if (section === 'motion' && ('enter_type' in patch || 'easing' in patch)) {
       startTsRef.current = performance.now()
     }
+    if (section === 'decorations' && 'emoji_enabled' in patch && patch.emoji_enabled === true) {
+      setDemoEmoji(true)
+    }
     setLocalStyle((prev) => ({
       ...prev,
-      [section]: { ...(prev[section] || {}), ...patch },
+      [section]: { ...(prev?.[section] || {}), ...patch },
     }))
-  }
+  }, [])
 
-  const handleReplay = () => {
+  const handleStageDrag = useCallback(
+    (posX, posY) => {
+      patchSection('layout', { pos_x: posX, pos_y: posY })
+    },
+    [patchSection]
+  )
+
+  const handleTogglePlay = useCallback(() => {
+    setPlaying((prev) => {
+      if (!prev) {
+        startTsRef.current = performance.now() - previewTime * 1000
+      }
+      return !prev
+    })
+  }, [previewTime])
+
+  const handleReplay = useCallback(() => {
     startTsRef.current = performance.now()
-    setAnimating(true)
-  }
+    setPreviewTime(0)
+    setPlaying(true)
+  }, [])
 
   const handleTabKeyDown = (e, idx) => {
     let next = idx
@@ -249,14 +231,13 @@ export default function StyleEditorModal({
     e.preventDefault()
     const nextId = allTabs[next].id
     setTab(nextId)
-    const el = tabRefs.current[nextId]
-    el?.focus()
-    el?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    tabRefs.current[nextId]?.focus()
+    tabRefs.current[nextId]?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }
 
   const handleSave = async (asNew) => {
     if (!meta.name.trim()) {
-      setErr('Preset name is required.')
+      setErr('Preset name is required before saving to the database.')
       return
     }
     setSaving(true)
@@ -266,11 +247,12 @@ export default function StyleEditorModal({
         {
           schema_version: PRESET_SCHEMA_VERSION,
           name: meta.name.trim(),
-          category: meta.category.trim() || 'Custom',
-          role: meta.role,
-          tags: meta.tags,
-          description: meta.description,
-          config: localStyle,
+          category: (meta.category ?? '').trim(),
+          role: (meta.role ?? '').trim(),
+          tags: Array.isArray(meta.tags) ? meta.tags : [],
+          description: (meta.description ?? '').trim(),
+          replace_existing: false,
+          config: stripInternalStyleKeys(localStyle),
         },
         asNew ? null : activePreset?.id || null
       )
@@ -282,140 +264,275 @@ export default function StyleEditorModal({
     }
   }
 
+  const previewColClass = isVertical
+    ? 'lg:w-[320px] xl:w-[360px]'
+    : isSquare
+    ? 'lg:w-[360px] xl:w-[400px]'
+    : 'lg:w-[400px] xl:w-[460px]'
+
   return (
     <Modal
       open={open}
       onClose={onClose}
       title="Subtitle Style & Preset Studio"
-      subtitle="· v3 Engine (1:1 Transparent .mov Parity)"
+      subtitle={
+        isNewMode
+          ? '· New Blank Preset (all fields empty)'
+          : activePreset?.version
+          ? `· Shared 1:1 Stage Engine · v${activePreset.version}`
+          : '· Shared 1:1 Stage Engine'
+      }
       icon={SlidersHorizontal}
-      maxWidth="max-w-4xl"
+      maxWidth="max-w-6xl"
+      bodyClassName="h-[min(92vh,880px)]"
     >
-      <div className="flex flex-col min-h-0 overflow-hidden">
-        {/* Live Full-Width Interactive Sample Stage */}
-        <div className="px-4 py-2.5 bg-stage border-b border-line-subtle space-y-2 shrink-0">
+      <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+        {/* Main Side-by-Side Workspace (Left: Live Shared Stage | Right: Tabs / VS Code JSON) */}
+        <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-y-auto lg:overflow-hidden">
+          {/* Left Preview Column */}
           <div
-            ref={boxRef}
-            style={stageBgStyle(stageBg)}
-            className="w-full h-[172px] rounded-[var(--radius-xs)] border border-line-subtle overflow-hidden relative flex items-center justify-center"
+            className={`shrink-0 ${previewColClass} bg-surface border-b lg:border-b-0 lg:border-r border-line-subtle flex flex-col min-w-0`}
           >
-            <canvas
-              ref={canvasRef}
-              style={{ width: `${stageSize.w}px`, height: `${stageSize.h}px` }}
-              className="block pointer-events-none"
-            />
-          </div>
-
-          {/* Preview Stage Mini Toolbar: Sample Text, Background Switch, Replay & Play/Pause */}
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
-            <div className="flex items-center gap-1.5 flex-1 min-w-[200px]">
-              <span className="text-ink-muted shrink-0">Preview Text:</span>
-              <Input
+            {/* Preview Top Controls */}
+            <div className="shrink-0 px-3 py-2 border-b border-line-subtle flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
+              <Select
                 size="xs"
-                value={sampleText}
-                onChange={(e) => setSampleText(e.target.value)}
-                placeholder="Type sample subtitle..."
-                className="flex-1 max-w-[260px]"
+                value={ratioKey}
+                onChange={(e) => setRatioKey(e.target.value)}
+                title="Preview canvas ratio (matches Subtitle Studio 1:1)"
+                className="min-w-0 max-w-[165px]"
+                aria-label="Modal preview aspect ratio"
+              >
+                {RATIO_PRESETS.map((r) => (
+                  <option key={r.value} value={r.value}>
+                    {r.label}
+                  </option>
+                ))}
+              </Select>
+
+              <div className="flex items-center gap-1 shrink-0">
+                <Select
+                  size="xs"
+                  value={stageBg}
+                  onChange={(e) => setStageBg(e.target.value)}
+                  title="Stage backdrop (transparent alpha export is unaffected)"
+                  className="w-[74px]"
+                  aria-label="Modal stage background"
+                >
+                  {STAGE_BACKGROUNDS.map((bg) => (
+                    <option key={bg.id} value={bg.id}>
+                      {bg.label}
+                    </option>
+                  ))}
+                </Select>
+                <IconButton
+                  variant={showSafeGuides ? 'subtle' : 'ghost'}
+                  size="xs"
+                  onClick={() => setShowSafeGuides((v) => !v)}
+                  className={showSafeGuides ? 'text-accent' : ''}
+                  title="Toggle title-safe margin guides"
+                  aria-pressed={showSafeGuides}
+                >
+                  <Scan className="w-3 h-3" />
+                </IconButton>
+              </div>
+            </div>
+
+            {/* Shared Single-Source Stage Surface (drag updates layout.pos_x / pos_y) */}
+            <div className="h-[280px] sm:h-[320px] lg:h-auto lg:flex-1 min-h-0 flex flex-col">
+              <SubtitleStageSurface
+                ref={surfaceRef}
+                draft={sampleDraft}
+                currentTime={previewTime}
+                playing={playing}
+                selectedCueId="sample_preview"
+                canvasWidth={previewW}
+                canvasHeight={previewH}
+                bgMode={stageBg}
+                showSafeGuides={showSafeGuides}
+                onTogglePlay={handleTogglePlay}
+                onDragPosition={handleStageDrag}
+                emptyHint={emptyStyle ? 'Empty preset — set values to style' : ''}
               />
             </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
-              <div className="inline-flex rounded-[var(--radius-xs)] border border-line-subtle bg-surface p-0.5">
-                {STAGE_BACKGROUNDS.map((bg) => (
-                  <button
-                    key={bg.id}
-                    type="button"
-                    onClick={() => setStageBg(bg.id)}
-                    className={`px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[10px] cursor-pointer transition-colors ${
-                      stageBg === bg.id
-                        ? 'bg-accent-solid text-stage font-medium'
-                        : 'text-ink-muted hover:text-ink'
-                    }`}
-                  >
-                    {bg.label}
-                  </button>
-                ))}
-              </div>
-
-              <IconButton variant="secondary" size="xs" onClick={handleReplay} title="Replay enter animation">
-                <RotateCcw className="w-3 h-3" />
+            {/* Pinned Playback Scrubber */}
+            <div className="shrink-0 px-3 py-1.5 border-t border-line-subtle bg-surface flex items-center gap-1.5">
+              <IconButton
+                variant={playing ? 'primary' : 'secondary'}
+                size="xs"
+                onClick={handleTogglePlay}
+                className="shrink-0 w-7 h-7 !rounded-[var(--radius-pill)] flex items-center justify-center"
+                title={playing ? 'Pause preview loop' : 'Play preview loop'}
+                aria-label={playing ? 'Pause preview' : 'Play preview'}
+              >
+                {playing ? (
+                  <Pause className="w-3 h-3 fill-current" />
+                ) : (
+                  <Play className="w-3 h-3 fill-current translate-x-[0.5px]" />
+                )}
               </IconButton>
               <IconButton
-                variant={animating ? 'primary' : 'secondary'}
+                variant="ghost"
                 size="xs"
-                onClick={() => setAnimating((v) => !v)}
-                title={animating ? 'Pause loop (inspect static frame)' : 'Play animation loop'}
+                onClick={handleReplay}
+                className="shrink-0"
+                title="Replay enter animation"
+                aria-label="Replay animation"
               >
-                {animating ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                <RotateCcw className="w-3 h-3" />
               </IconButton>
+              <input
+                type="range"
+                min="0"
+                max={loopDur}
+                step="0.02"
+                value={Math.min(previewTime, loopDur)}
+                onChange={(e) => {
+                  const val = parseFloat(e.target.value)
+                  setPlaying(false)
+                  setPreviewTime(val)
+                }}
+                className="flex-1 min-w-[40px] h-1.5 studio-range"
+                aria-label="Sample preview timeline"
+              />
+              <span className="text-[10px] font-mono text-ink-muted tabular-nums shrink-0">
+                {formatClock(previewTime)}
+              </span>
+            </div>
+
+            {/* Sample Text & Optional Demo Word Toggles */}
+            <div className="shrink-0 px-3 py-2 border-t border-line-subtle bg-panel space-y-1.5">
+              <div className="flex items-center gap-1.5">
+                <Input
+                  size="xs"
+                  value={sampleText}
+                  onChange={(e) => setSampleText(e.target.value)}
+                  placeholder="Preview text (empty = blank canvas)"
+                  className="flex-1 min-w-0"
+                  aria-label="Sample preview subtitle text"
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-1 text-[10px]">
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    aria-pressed={demoEmphasis}
+                    onClick={() => setDemoEmphasis((v) => !v)}
+                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] border cursor-pointer transition-colors ${
+                      demoEmphasis
+                        ? 'border-warning/40 bg-elevated text-warning'
+                        : 'border-line-subtle bg-input text-ink-muted hover:text-ink'
+                    }`}
+                    title="Mark 2nd word as Emphasis to preview emphasis_color"
+                  >
+                    <Sparkles className="w-2.5 h-2.5" />
+                    <span>Emphasis</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={demoEmoji}
+                    onClick={() => setDemoEmoji((v) => !v)}
+                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] border cursor-pointer transition-colors ${
+                      demoEmoji
+                        ? 'border-accent/40 bg-elevated text-accent'
+                        : 'border-line-subtle bg-input text-ink-muted hover:text-ink'
+                    }`}
+                    title="Attach sample emoji to preview decorations.emoji_enabled"
+                  >
+                    <Flame className="w-2.5 h-2.5" />
+                    <span>Emoji</span>
+                  </button>
+                </div>
+                <span className="text-[9px] text-ink-muted">Drag text to set pos</span>
+              </div>
             </div>
           </div>
-        </div>
 
-        {/* Accessible Single-Row Horizontally Scrollable Tablist */}
-        <div
-          role="tablist"
-          aria-label="Subtitle style categories"
-          className="px-4 bg-panel border-b border-line-subtle flex items-center gap-1 overflow-x-auto shrink-0"
-        >
-          {allTabs.map((t, idx) => {
-            const selected = tab === t.id
-            return (
-              <button
-                key={t.id}
-                ref={(el) => {
-                  tabRefs.current[t.id] = el
-                }}
-                id={`${idPrefix}-tab-${t.id}`}
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                tabIndex={selected ? 0 : -1}
-                onKeyDown={(e) => handleTabKeyDown(e, idx)}
-                onClick={(e) => {
-                  setTab(t.id)
-                  e.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-                }}
-                className={`relative px-3 py-2 text-xs font-medium shrink-0 cursor-pointer transition-colors ${
-                  selected ? 'text-accent' : 'text-ink-muted hover:text-ink'
-                }`}
-              >
-                {t.label}
-                {selected && (
-                  <span className="absolute inset-x-1 bottom-0 border-b-2 border-accent" aria-hidden="true" />
-                )}
-              </button>
-            )
-          })}
-        </div>
+          {/* Right Column: Tabs + Schema Controls / Full-Height VS Code JSON Editor */}
+          <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-panel">
+            <div
+              role="tablist"
+              aria-label="Subtitle style categories"
+              className="px-3 bg-surface border-b border-line-subtle flex items-center justify-between gap-2 shrink-0"
+            >
+              <div className="flex items-center gap-0.5 overflow-x-auto min-w-0">
+                {allTabs.map((t, idx) => {
+                  const selected = tab === t.id
+                  return (
+                    <button
+                      key={t.id}
+                      ref={(el) => {
+                        tabRefs.current[t.id] = el
+                      }}
+                      id={`${idPrefix}-tab-${t.id}`}
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      tabIndex={selected ? 0 : -1}
+                      onKeyDown={(e) => handleTabKeyDown(e, idx)}
+                      onClick={(e) => {
+                        setTab(t.id)
+                        e.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+                      }}
+                      className={`relative px-2.5 py-2 text-[11px] font-medium shrink-0 cursor-pointer transition-colors ${
+                        selected ? 'text-accent' : 'text-ink-muted hover:text-ink'
+                      }`}
+                    >
+                      {t.label}
+                      {selected && (
+                        <span className="absolute inset-x-1 bottom-0 border-b-2 border-accent" aria-hidden="true" />
+                      )}
+                    </button>
+                  )
+                })}
+              </div>
+              {emptyStyle && (
+                <Badge tone="neutral" size="xxs" className="hidden sm:inline-flex shrink-0">
+                  Empty
+                </Badge>
+              )}
+            </div>
 
-        {/* Active Tab Panel (100% Schema-Driven from backend /api/subtitles/style-schema) */}
-        <div
-          role="tabpanel"
-          aria-labelledby={`${idPrefix}-tab-${tab}`}
-          className="p-4 flex-1 min-h-0 studio-scroll bg-panel space-y-2"
-        >
-          {tab === 'json' ? (
-            <JsonAiTab
-              meta={meta}
-              style={localStyle}
-              schemaDefaults={schemaDefaults}
-              onReplaceAllFromJson={({ meta: m, style: st }) => {
-                setMeta(m)
-                setLocalStyle(st)
-              }}
-              onImportToDb={onImportPresetsJson}
-            />
-          ) : (
-            <DynamicStyleTab
-              tabSpec={allTabs.find((t) => t.id === tab)?.spec}
-              style={localStyle}
-              fonts={fonts}
-              onPatch={patchSection}
-              onUploadFont={onUploadFont}
-            />
-          )}
-          {err && <Alert tone="error" compact>{err}</Alert>}
+            <div
+              role="tabpanel"
+              aria-labelledby={`${idPrefix}-tab-${tab}`}
+              className={
+                tab === 'json'
+                  ? 'p-3 flex-1 min-h-0 flex flex-col gap-2 overflow-hidden'
+                  : 'p-3.5 flex-1 min-h-0 studio-scroll space-y-2'
+              }
+            >
+              {tab === 'json' ? (
+                <JsonAiTab
+                  presetId={!isNewMode ? activePreset?.id || null : null}
+                  revisionCount={!isNewMode ? activePreset?.revision_count || 0 : 0}
+                  meta={meta}
+                  style={localStyle}
+                  styleSchema={styleSchema}
+                  onReplaceAllFromJson={({ meta: m, style: st }) => {
+                    setMeta(m)
+                    setLocalStyle(st)
+                  }}
+                  onImportToDb={onImportPresetsJson}
+                  onRestoreRevision={onRestoreRevision}
+                />
+              ) : (
+                <DynamicStyleTab
+                  tabSpec={allTabs.find((t) => t.id === tab)?.spec}
+                  style={localStyle}
+                  fonts={fonts}
+                  onPatch={patchSection}
+                  onUploadFont={onUploadFont}
+                />
+              )}
+              {err && (
+                <Alert tone="error" compact className="shrink-0">
+                  {err}
+                </Alert>
+              )}
+            </div>
+          </div>
         </div>
 
         {/* Footer: Preset Metadata + Save Actions */}
@@ -426,20 +543,24 @@ export default function StyleEditorModal({
               value={meta.name}
               onChange={(e) => setMeta((m) => ({ ...m, name: e.target.value }))}
               placeholder="Preset name..."
-              className="w-40"
+              className="w-44"
+              aria-label="Preset name"
             />
             <Input
               size="xs"
               value={meta.category}
               onChange={(e) => setMeta((m) => ({ ...m, category: e.target.value }))}
-              placeholder="Category"
-              className="w-28"
+              placeholder="Category (empty)"
+              className="w-32"
+              aria-label="Preset category"
             />
             <Select
               size="xs"
               value={meta.role}
               onChange={(e) => setMeta((m) => ({ ...m, role: e.target.value }))}
+              aria-label="Preset role"
             >
+              <option value="">Role: Empty</option>
               <option value="subtitle">Role: Subtitle</option>
               <option value="hook">Role: Hook</option>
               <option value="title_card">Role: Title Card</option>
@@ -451,7 +572,10 @@ export default function StyleEditorModal({
               variant="secondary"
               size="xs"
               onClick={() => {
-                onApplyToDraft(localStyle)
+                const payload = stripInternalStyleKeys(localStyle)
+                if (!isNewMode && activePreset?.id) payload.preset_id = activePreset.id
+                if (meta.name) payload.preset_name = meta.name
+                onApplyToDraft(payload)
                 onClose()
               }}
             >

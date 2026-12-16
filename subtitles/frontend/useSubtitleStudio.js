@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { API_URL } from '@fstudio/sdk'
 import {
+  cloneRawStyle,
   collectAllFiles,
   collectSubtitleFolders,
   DEFAULT_STYLE_V3,
-  normalizeStyleV3,
+  formatApiError,
   RATIO_PRESETS,
 } from './subtitleUtils.js'
 
@@ -128,9 +129,14 @@ export function useSubtitleStudio({ currentProject, droppedFile, onRefreshProjec
     try {
       const res = await fetch(`${API_URL}/api/subtitles/draft?path=${encodeURIComponent(relPath)}`)
       const json = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(json.detail || 'Could not load subtitle draft')
+      if (!res.ok) throw new Error(formatApiError(json, 'Could not load subtitle draft'))
       const loaded = json.draft || null
-      if (loaded) loaded.style = normalizeStyleV3(loaded.style)
+      if (loaded) {
+        const raw = loaded.style || {}
+        loaded.style = cloneRawStyle(raw)
+        if (raw.preset_id != null) loaded.style.preset_id = raw.preset_id
+        if (raw.preset_name) loaded.style.preset_name = raw.preset_name
+      }
       setDraftPath(json.draft_path || relPath)
       setDraft(loaded)
       setSelectedCueId(loaded?.segments?.[0]?.id || '')
@@ -203,22 +209,25 @@ export function useSubtitleStudio({ currentProject, droppedFile, onRefreshProjec
   }, [activeJobs.length, refreshData])
 
   const activeStyle = useMemo(() => {
-    if (draft?.style) return normalizeStyleV3(draft.style)
+    if (draft?.style) return draft.style
     if (selectedPresetId && presetsById.has(selectedPresetId)) {
-      return normalizeStyleV3(presetsById.get(selectedPresetId).config)
+      const p = presetsById.get(selectedPresetId)
+      return { ...cloneRawStyle(p.config), preset_id: p.id, preset_name: p.name }
     }
     return DEFAULT_STYLE_V3
   }, [draft?.style, presetsById, selectedPresetId])
 
   const handleApplyPreset = useCallback((preset) => {
     setSelectedPresetId(preset.id)
-    const cfg = normalizeStyleV3({ ...preset.config, preset_id: preset.id, preset_name: preset.name })
+    const cfg = { ...cloneRawStyle(preset.config), preset_id: preset.id, preset_name: preset.name }
     setDraft((prev) => (prev ? { ...prev, style: cfg } : prev))
     setDraftDirty(true)
   }, [])
 
   const handleUpdateStyle = useCallback((nextStyle) => {
-    const clean = normalizeStyleV3(nextStyle)
+    const clean = cloneRawStyle(nextStyle)
+    if (nextStyle?.preset_id) clean.preset_id = nextStyle.preset_id
+    if (nextStyle?.preset_name) clean.preset_name = nextStyle.preset_name
     setDraft((prev) => (prev ? { ...prev, style: clean } : prev))
     setDraftDirty(true)
   }, [])
@@ -232,7 +241,7 @@ export function useSubtitleStudio({ currentProject, droppedFile, onRefreshProjec
         body: JSON.stringify(payload),
       })
       const data = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(data.detail || 'Could not save preset')
+      if (!res.ok) throw new Error(formatApiError(data, 'Could not save preset'))
       await refreshData()
       handleApplyPreset(data)
       onNotify?.(`Saved preset "${data.name}"`, 'success')
@@ -245,7 +254,7 @@ export function useSubtitleStudio({ currentProject, droppedFile, onRefreshProjec
     async (presetId) => {
       const res = await fetch(`${API_URL}/api/subtitles/presets/${presetId}/duplicate`, { method: 'POST' })
       const data = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(data.detail || 'Could not duplicate preset')
+      if (!res.ok) throw new Error(formatApiError(data, 'Could not duplicate preset'))
       await refreshData()
       handleApplyPreset(data)
       onNotify?.(`Duplicated preset "${data.name}"`, 'success')
@@ -267,17 +276,40 @@ export function useSubtitleStudio({ currentProject, droppedFile, onRefreshProjec
   )
 
   const handleImportPresetsJson = useCallback(
-    async (rawText, replaceExisting = true) => {
+    async (rawText, replaceExisting = false) => {
       const res = await fetch(`${API_URL}/api/subtitles/presets/import`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ payload: rawText, replace_existing: replaceExisting }),
       })
       const data = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(data.detail || 'Preset JSON import failed')
+      if (!res.ok) throw new Error(formatApiError(data, 'Preset JSON import failed'))
       await refreshData()
       if (data.presets?.[0]) handleApplyPreset(data.presets[0])
       onNotify?.(`Imported ${data.imported_count} preset(s)`, 'success')
+      return data
+    },
+    [handleApplyPreset, onNotify, refreshData]
+  )
+
+  const handleToggleFavorite = useCallback(
+    async (presetId) => {
+      const res = await fetch(`${API_URL}/api/subtitles/presets/${presetId}/favorite`, { method: 'POST' })
+      if (res.ok) await refreshData()
+    },
+    [refreshData]
+  )
+
+  const handleRestoreRevision = useCallback(
+    async (presetId, revisionId) => {
+      const res = await fetch(`${API_URL}/api/subtitles/presets/${presetId}/revisions/${revisionId}/restore`, {
+        method: 'POST',
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(formatApiError(data, 'Could not restore revision'))
+      await refreshData()
+      handleApplyPreset(data)
+      onNotify?.(`Restored preset "${data.name}"`, 'success')
       return data
     },
     [handleApplyPreset, onNotify, refreshData]
@@ -289,7 +321,7 @@ export function useSubtitleStudio({ currentProject, droppedFile, onRefreshProjec
       fd.append('file', file)
       const res = await fetch(`${API_URL}/api/subtitles/fonts/upload`, { method: 'POST', body: fd })
       const data = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(data.detail || 'Font upload failed')
+      if (!res.ok) throw new Error(formatApiError(data, 'Font upload failed'))
       await refreshData()
       onNotify?.(`Installed font "${data.family}"`, 'success')
       return data
@@ -329,7 +361,7 @@ export function useSubtitleStudio({ currentProject, droppedFile, onRefreshProjec
           }),
         })
         const data = await res.json().catch(() => ({}))
-        if (!res.ok) throw new Error(data.detail || 'Could not start transcription')
+        if (!res.ok) throw new Error(formatApiError(data, 'Could not start transcription'))
         await refreshData()
       } catch (err) {
         setError(err.message)
@@ -351,7 +383,7 @@ export function useSubtitleStudio({ currentProject, droppedFile, onRefreshProjec
         body: JSON.stringify({ draft_path: draftPath, draft }),
       })
       const data = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(data.detail || 'Could not save draft')
+      if (!res.ok) throw new Error(formatApiError(data, 'Could not save draft'))
       setDraftDirty(false)
       onNotify?.('Saved subtitle draft', 'success')
     } catch (err) {
@@ -382,7 +414,7 @@ export function useSubtitleStudio({ currentProject, droppedFile, onRefreshProjec
         }),
       })
       const data = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(data.detail || 'Export could not start')
+      if (!res.ok) throw new Error(formatApiError(data, 'Export could not start'))
       setDraftDirty(false)
       await refreshData()
     } catch (err) {
@@ -532,7 +564,7 @@ export function useSubtitleStudio({ currentProject, droppedFile, onRefreshProjec
     selectedCueId, setSelectedCueId, dragScope, setDragScope, matchedDraftSource,
     loadDraftByPath, handleApplyPreset, handleUpdateStyle,
     handleSavePreset, handleDuplicatePreset, handleDeletePreset,
-    handleImportPresetsJson, handleUploadFont,
+    handleImportPresetsJson, handleToggleFavorite, handleRestoreRevision, handleUploadFont,
     handleTranscribe, handleSaveDraft, handleReExport,
     mutateDraft, updateCue, updateCueOverride, handleCanvasDragPosition,
     handleAddHook, handleCycleWordStyle, handleUpdateSegmentText,

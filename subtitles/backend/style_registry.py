@@ -421,12 +421,49 @@ def style_triggers_rgba_engine(style_dict: dict[str, Any]) -> bool:
     return False
 
 
+def get_empty_style_dict() -> dict[str, Any]:
+    """Derive a completely blank v3 config where every scalar is '', toggles are False, and arrays are []."""
+    out: dict[str, Any] = {}
+    for tab in STYLE_TABS_SCHEMA:
+        for sec in tab["sections"]:
+            sec_dict = out.setdefault(sec["id"], {})
+            for fld in sec["fields"]:
+                ftype = fld["type"]
+                if ftype == "ref_res":
+                    sec_dict["reference_width"] = ""
+                    sec_dict["reference_height"] = ""
+                elif ftype == "toggle":
+                    sec_dict[fld["key"]] = False
+                elif ftype == "gradient":
+                    sec_dict[fld["key"]] = []
+                else:
+                    sec_dict[fld["key"]] = ""
+    if "layout" in out:
+        out["layout"].setdefault("alignment", "")
+        out["layout"].setdefault("anchor", "")
+    return out
+
+
+def get_empty_preset_template() -> dict[str, Any]:
+    """Canonical blank preset JSON used when clicking Create New or Empty Template."""
+    return {
+        "schema_version": PRESET_SCHEMA_VERSION,
+        "name": "",
+        "category": "",
+        "role": "",
+        "tags": [],
+        "description": "",
+        "config": get_empty_style_dict(),
+    }
+
+
 def get_style_schema_payload() -> dict[str, Any]:
     """Payload served by GET /api/subtitles/style-schema so frontend UI auto-renders all controls."""
     return {
         "schema_version": PRESET_SCHEMA_VERSION,
         "tabs": STYLE_TABS_SCHEMA,
         "defaults": get_default_style_dict(),
+        "empty_template": get_empty_preset_template(),
     }
 
 

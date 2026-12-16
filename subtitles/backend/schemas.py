@@ -1,10 +1,7 @@
 from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from .style_registry import (
-    PRESET_SCHEMA_VERSION,
-    deep_merge_preserving_extras,
-    get_default_style_dict,
-)
+from .style_codec import prepare_render_style_dict, sanitize_raw_style_config
+from .style_registry import PRESET_SCHEMA_VERSION
 
 ExportMode = Literal["srt", "mov", "both"]
 AlphaCodec = Literal["prores_4444", "png_mov"]
@@ -298,9 +295,15 @@ class SubtitleStyleConfig(ExtensibleModel):
     @classmethod
     def _accept_legacy_flat(cls, data: Any) -> Any:
         if isinstance(data, dict):
-            upgraded = upgrade_legacy_flat_style(data)
-            return deep_merge_preserving_extras(get_default_style_dict(), upgraded)
+            return prepare_render_style_dict(data, legacy_upgrader=upgrade_legacy_flat_style)
         return data
+
+
+def resolve_style_for_render(raw: Any) -> SubtitleStyleConfig:
+    """Resolve any authored (possibly sparse/empty-valued) preset config into a render-safe model."""
+    if isinstance(raw, SubtitleStyleConfig):
+        return raw.model_copy(deep=True)
+    return SubtitleStyleConfig.model_validate(raw if isinstance(raw, dict) else {})
 
 
 # Backward-compatible alias used across existing callers
@@ -402,33 +405,47 @@ class ExportSubtitlesRequest(BaseModel):
 class SubtitlePresetUpsert(ExtensibleModel):
     schema_version: str = PRESET_SCHEMA_VERSION
     id: int | None = None
-    name: str = Field(..., min_length=1, max_length=80)
-    category: str = Field(default="Custom", max_length=40)
-    role: PresetRole = "subtitle"
+    uuid: str = Field(default="", max_length=64)
+    name: str = Field(..., min_length=1, max_length=100)
+    category: str = Field(default="", max_length=60)
+    role: PresetRole = Field(default="", max_length=40)
     tags: list[str] = Field(default_factory=list)
-    description: str = Field(default="", max_length=240)
-    config: SubtitleStyleConfig = Field(default_factory=SubtitleStyleConfig)
+    description: str = Field(default="", max_length=400)
+    is_favorite: bool | None = None
+    sort_order: int | None = None
+    replace_existing: bool = False
+    config: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="before")
     @classmethod
     def _accept_legacy_preset_payload(cls, data: Any) -> Any:
-        if isinstance(data, dict) and "config" not in data:
-            cfg_fields = {
-                k: v for k, v in data.items()
-                if k not in {"schema_version", "id", "name", "category", "role", "tags", "description"}
+        if not isinstance(data, dict):
+            return data
+        out = dict(data)
+        if out.get("category") is None:
+            out["category"] = ""
+        if out.get("role") is None:
+            out["role"] = ""
+        if out.get("description") is None:
+            out["description"] = ""
+        if out.get("tags") is None:
+            out["tags"] = []
+        if "config" not in out:
+            meta_keys = {
+                "schema_version", "id", "uuid", "name", "category", "role",
+                "tags", "description", "is_favorite", "sort_order", "replace_existing",
+                "is_builtin", "slug", "version", "checksum", "created_at", "updated_at",
             }
+            cfg_fields = {k: v for k, v in out.items() if k not in meta_keys}
             if cfg_fields:
-                return {
-                    "schema_version": data.get("schema_version", PRESET_SCHEMA_VERSION),
-                    "id": data.get("id"),
-                    "name": data.get("name", "Custom Style"),
-                    "category": data.get("category", "Custom"),
-                    "role": data.get("role", "subtitle"),
-                    "tags": data.get("tags") or [],
-                    "description": data.get("description", ""),
-                    "config": upgrade_legacy_flat_style(cfg_fields),
-                }
-        return data
+                out = {k: out[k] for k in out if k in meta_keys}
+                out["config"] = upgrade_legacy_flat_style(cfg_fields)
+        return out
+
+    @model_validator(mode="after")
+    def _validate_raw_config(self) -> "SubtitlePresetUpsert":
+        self.config = sanitize_raw_style_config(self.config, legacy_upgrader=upgrade_legacy_flat_style)
+        return self
 
 
 # Legacy name alias
@@ -437,4 +454,8 @@ SubtitlePresetCreate = SubtitlePresetUpsert
 
 class PresetImportRequest(BaseModel):
     payload: Any
-    replace_existing: bool = True
+    replace_existing: bool = False
+
+
+class PresetValidateRequest(BaseModel):
+    payload: Any
