@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field
 
 class VoiceSettingsRequest(BaseModel):
     hf_token: str | None = None
+    preferred_compute_device: Literal["auto", "cuda", "cpu"] | None = None
 
 
 class GenerateVoiceRequest(BaseModel):
@@ -19,3 +20,4 @@ class GenerateVoiceRequest(BaseModel):
     repetition_penalty: float = Field(1.20, ge=1.0, le=2.0)
     pause_ms: int = Field(450, ge=150, le=1200)
     speed: float = Field(0.95, ge=0.85, le=1.15)
+    device: Literal["auto", "cuda", "cpu"] | None = None

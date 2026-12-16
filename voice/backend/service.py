@@ -15,7 +15,13 @@ from backend.app.shared.ffmpeg_client import (
     resolve_ffmpeg_exe,
 )
 from backend.app.shared.file_helpers import unique_dest_path
-from backend.app.shared.gpu_detect import probe_nvidia_gpu
+from backend.app.shared.gpu_detect import (
+    get_compute_preferences,
+    probe_nvidia_gpu,
+    resolve_effective_device,
+    resolve_effective_threads,
+)
+from backend.app.shared.hardware_probe import probe_hardware
 from .installer import (
     MAIN_REPO_ID,
     WORKER_SCRIPT,
@@ -60,8 +66,13 @@ def get_voice_status_service() -> dict:
         ),
         None,
     )
+    compute = get_compute_preferences()
     return {
         "gpu": gpu,
+        "hardware": probe_hardware(),
+        "compute": compute,
+        "effective_device": resolve_effective_device(),
+        "effective_threads": resolve_effective_threads(compute["cpu_threads"]),
         "engine_installed": is_engine_installed(),
         "model_cached": is_main_model_cached(),
         "model_repo": MAIN_REPO_ID,
@@ -76,13 +87,10 @@ def get_voice_status_service() -> dict:
 def update_voice_settings_service(payload: VoiceSettingsRequest) -> dict:
     if payload.hf_token is not None:
         cleaned = payload.hf_token.strip()
-        if cleaned:
-            set_app_setting("hf_token", cleaned)
-        else:
-            delete_app_setting("hf_token")
-    return {
-        "has_hf_token": bool(get_effective_hf_token()),
-    }
+        set_app_setting("hf_token", cleaned) if cleaned else delete_app_setting("hf_token")
+    if payload.preferred_compute_device is not None:
+        set_app_setting("preferred_compute_device", payload.preferred_compute_device)
+    return {"has_hf_token": bool(get_effective_hf_token()), "compute": get_compute_preferences(), "effective_device": resolve_effective_device()}
 
 
 def _classify_ref_duration(duration: float) -> tuple[str, str]:
@@ -374,42 +382,29 @@ def _run_generate_voice_job(
                     detail=f"Auto-extended {ref_meta['original_duration']:.1f}s clip to {ref_meta['final_duration']:.1f}s",
                 )
 
+        eff_device = resolve_effective_device(payload.device)
+        compute = get_compute_preferences()
+        eff_threads = resolve_effective_threads(compute["cpu_threads"])
         raw_wav = tmp_dir / "generated_raw.wav"
         cmd = [
-            str(py_bin),
-            str(WORKER_SCRIPT),
-            "--action",
-            "generate",
-            "--text-file",
-            str(text_file),
-            "--output",
-            str(raw_wav),
-            "--exaggeration",
-            str(payload.exaggeration),
-            "--cfg-weight",
-            str(payload.cfg_weight),
-            "--temperature",
-            str(min(0.98, payload.temperature)),
-            "--top-p",
-            str(payload.top_p),
-            "--repetition-penalty",
-            str(payload.repetition_penalty),
-            "--pause-ms",
-            str(payload.pause_ms),
+            str(py_bin), str(WORKER_SCRIPT), "--action", "generate",
+            "--text-file", str(text_file), "--output", str(raw_wav),
+            "--exaggeration", str(payload.exaggeration), "--cfg-weight", str(payload.cfg_weight),
+            "--temperature", str(min(0.98, payload.temperature)), "--top-p", str(payload.top_p),
+            "--repetition-penalty", str(payload.repetition_penalty), "--pause-ms", str(payload.pause_ms),
+            "--device", eff_device, "--threads", str(eff_threads),
         ]
+        if compute["low_priority_cpu"]:
+            cmd.append("--low-priority")
         if ref_wav_arg:
             cmd.extend(["--ref-audio", ref_wav_arg])
 
-        job_queue.update(job_id, status="queued", percent=5.0, detail="Waiting for GPU slot...")
+        slot_label = "GPU" if eff_device == "cuda" else f"CPU ({eff_threads}T)"
+        job_queue.update(job_id, status="queued", percent=5.0, detail=f"Waiting for {slot_label} slot...")
         with _GPU_VOICE_LOCK:
             if job_queue.is_cancelled(job_id):
                 return
-            job_queue.update(
-                job_id,
-                status="loading",
-                percent=6.0,
-                detail="Starting isolated GPU voice worker...",
-            )
+            job_queue.update(job_id, status="loading", percent=6.0, detail=f"Starting isolated {slot_label} voice worker...")
             proc = subprocess.Popen(
                 cmd,
                 stdout=subprocess.PIPE,
@@ -500,6 +495,8 @@ def _run_generate_voice_job(
         summary = f"Saved {final_duration:.1f}s" if final_duration else "Saved"
         if elapsed_sec and peak_vram_mb:
             summary = f"{summary} in {elapsed_sec:.1f}s (GPU {peak_vram_mb} MB)"
+        elif elapsed_sec and eff_device == "cpu":
+            summary = f"{summary} in {elapsed_sec:.1f}s (CPU · {eff_threads}T)"
         job_queue.update(
             job_id,
             status="completed",

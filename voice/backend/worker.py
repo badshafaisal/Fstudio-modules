@@ -6,6 +6,7 @@ Progress updates are streamed to stdout as single-line JSON events.
 """
 
 import argparse
+import ctypes
 import gc
 import inspect
 import json
@@ -224,16 +225,46 @@ def download_main_weights(hf_token: str, prefer_local: bool = True) -> str:
     return local_dir
 
 
+def _apply_low_priority() -> None:
+    try:
+        if os.name == "nt":
+            handle = ctypes.windll.kernel32.GetCurrentProcess()  # type: ignore[attr-defined]
+            ctypes.windll.kernel32.SetPriorityClass(handle, 0x00004000)
+        elif hasattr(os, "nice"):
+            os.nice(10)
+    except Exception:
+        pass
+
+
 def run_generate(args: argparse.Namespace) -> None:
+    req_device = (args.device or "auto").strip().lower()
+    threads = max(0, int(args.threads or 0))
+    if req_device == "cpu":
+        if threads > 0:
+            for var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
+                os.environ[var] = str(threads)
+        if args.low_priority:
+            _apply_low_priority()
+
     import numpy as np
     import soundfile as sf
     import torch
     from chatterbox.tts import ChatterboxTTS
 
-    if not torch.cuda.is_available():
-        raise RuntimeError("CUDA GPU is not available inside runtime/venv-tts. Aborting to prevent CPU fallback.")
+    cuda_avail = bool(torch.cuda.is_available())
+    if req_device == "cuda" and not cuda_avail:
+        raise RuntimeError("CUDA GPU is not available inside runtime/venv-tts.")
+    if req_device == "auto" and not cuda_avail:
+        raise RuntimeError("CUDA GPU is not available inside runtime/venv-tts. Select CPU explicitly or check run_gpu.")
 
-    gpu_name = torch.cuda.get_device_name(0)
+    use_cuda = req_device != "cpu" and cuda_avail
+    target_device = "cuda" if use_cuda else "cpu"
+    if not use_cuda and threads > 0:
+        try:
+            torch.set_num_threads(threads)
+        except Exception:
+            pass
+    device_label = torch.cuda.get_device_name(0) if use_cuda else f"CPU ({threads or os.cpu_count() or 1}T)"
     t_start = time.time()
 
     hf_token = os.environ.get("HF_TOKEN", "").strip()
@@ -247,19 +278,18 @@ def run_generate(args: argparse.Namespace) -> None:
         emit("progress", stage="loading", percent=5.0, detail="Checking local Chatterbox Main cache...")
         local_dir = download_main_weights(hf_token, prefer_local=True)
 
-        emit("progress", stage="loading", percent=14.0, detail=f"Loading Chatterbox Main (500M) onto {gpu_name}...")
+        emit("progress", stage="loading", percent=14.0, detail=f"Loading Chatterbox Main (500M) onto {device_label}...")
         if hasattr(ChatterboxTTS, "from_local"):
-            model = ChatterboxTTS.from_local(local_dir, device="cuda")
+            model = ChatterboxTTS.from_local(local_dir, device=target_device)
         else:
-            model = ChatterboxTTS.from_pretrained(device="cuda")
+            model = ChatterboxTTS.from_pretrained(device=target_device)
 
-        vram_loaded_mb = round(torch.cuda.memory_allocated() / (1024 * 1024))
-        emit(
-            "progress",
-            stage="loading",
-            percent=17.0,
-            detail=f"Main 500M on GPU ({vram_loaded_mb} MB VRAM) · preparing voice...",
-        )
+        if use_cuda:
+            vram_loaded_mb = round(torch.cuda.memory_allocated() / (1024 * 1024))
+            load_msg = f"Main 500M on GPU ({vram_loaded_mb} MB VRAM) · preparing voice..."
+        else:
+            load_msg = f"Main 500M on {device_label} · preparing voice..."
+        emit("progress", stage="loading", percent=17.0, detail=load_msg)
 
         sample_rate = int(getattr(model, "sr", 24000))
         ref_audio = (args.ref_audio or "").strip()
@@ -339,7 +369,8 @@ def run_generate(args: argparse.Namespace) -> None:
                     audio_parts.append(np.zeros(gap_samples, dtype=np.float32))
 
             del wav
-            torch.cuda.empty_cache()
+            if use_cuda:
+                torch.cuda.empty_cache()
 
         emit("progress", stage="mastering", percent=93.0, detail="Stitching chunks & preparing studio master...")
         full_audio = np.concatenate(audio_parts) if len(audio_parts) > 1 else audio_parts[0]
@@ -349,7 +380,7 @@ def run_generate(args: argparse.Namespace) -> None:
         sf.write(str(out_path), full_audio, sample_rate, subtype="PCM_16")
 
         duration_sec = round(float(full_audio.size) / float(sample_rate), 2)
-        peak_vram_mb = round(torch.cuda.max_memory_allocated() / (1024 * 1024))
+        peak_vram_mb = round(torch.cuda.max_memory_allocated() / (1024 * 1024)) if use_cuda else 0
         elapsed_sec = round(time.time() - t_start, 1)
 
         emit(
@@ -360,7 +391,8 @@ def run_generate(args: argparse.Namespace) -> None:
             chunks=total,
             peak_vram_mb=peak_vram_mb,
             elapsed_sec=elapsed_sec,
-            gpu_name=gpu_name,
+            device=target_device,
+            gpu_name=device_label,
         )
     finally:
         if model is not None:
@@ -382,6 +414,9 @@ def main() -> None:
     parser.add_argument("--top-p", type=float, default=1.00)
     parser.add_argument("--repetition-penalty", type=float, default=1.20)
     parser.add_argument("--pause-ms", type=int, default=450)
+    parser.add_argument("--device", choices=["auto", "cuda", "cpu"], default="auto")
+    parser.add_argument("--threads", type=int, default=0)
+    parser.add_argument("--low-priority", action="store_true")
     args = parser.parse_args()
 
     try:

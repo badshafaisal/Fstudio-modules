@@ -1,0 +1,68 @@
+{
+  "schema_version": "fstudio.module.v1",
+  "id": "voice_lite",
+  "name": "Voice Studio Lite (CPU)",
+  "version": "1.0.0",
+  "category": "AI & Audio",
+  "tagline": "Fast CPU ONNX voiceover — Kokoro v1 & Piper (no GPU needed)",
+  "description": "Lightweight local ONNX TTS powered by Kokoro v1.0 (27+ studio voices, fp32/int8) and Piper. Runs on any CPU PC with zero PyTorch and zero system dependencies, smart sentence chunking, [pause Xs] tags, and broadcast loudness mastering.",
+  "changelog": "Initial release with Kokoro v1.0, Kokoro v1.0 int8, and Piper English Lessac on isolated runtime/venv-tts-cpu.",
+  "icon": "AudioLines",
+  "accent": "text-info",
+  "order": 60,
+  "requires_gpu": false,
+  "min_core_version": "0.3.2",
+  "ui_slots": {
+    "sidebar": {
+      "label": "Voice Studio Lite",
+      "mode": "deck"
+    },
+    "deck": "VoiceLiteDeck"
+  },
+  "backend": {
+    "entry": "backend/router.py",
+    "hooks": "backend/hooks.py",
+    "api_prefix": "/api/voice-lite",
+    "job_namespace": "voice_lite"
+  },
+  "frontend": {
+    "entry": "frontend/index.jsx",
+    "prod_entry": "frontend/dist/index.mjs"
+  },
+  "dependencies": {
+    "python_env": "venv-tts-cpu",
+    "managed_by_module": false,
+    "python_packages": [],
+    "npm_packages": []
+  },
+  "size_estimates_mb": {
+    "code": 0.1,
+    "python_deps": 120,
+    "default_model": 338
+  },
+  "models": [
+    {
+      "id": "voice/kokoro-v1",
+      "label": "Kokoro v1.0 (CPU · Best, 27 voices)",
+      "size_mb": 338,
+      "required": false,
+      "default_selected": true
+    },
+    {
+      "id": "voice/kokoro-v1-int8",
+      "label": "Kokoro v1.0 int8 (CPU · Light, 27 voices)",
+      "size_mb": 116,
+      "required": false,
+      "default_selected": false
+    },
+    {
+      "id": "voice/piper-en-lessac",
+      "label": "Piper Lessac (CPU · Ultra-Light)",
+      "size_mb": 63,
+      "required": false,
+      "default_selected": false
+    }
+  ],
+  "db_tables": [],
+  "restart_on_uninstall": "if_loaded_native"
+}

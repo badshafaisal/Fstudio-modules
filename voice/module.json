@@ -1,20 +1,20 @@
 {
   "schema_version": "fstudio.module.v1",
   "id": "voice",
-  "name": "Voice Studio",
-  "version": "1.0.2",
+  "name": "Voice Studio Pro (GPU)",
+  "version": "1.0.3",
   "category": "AI & Audio",
-  "tagline": "Chatterbox AI voice generation & cloning (GPU)",
-  "description": "Local Chatterbox Main 500M TTS with zero-shot voice cloning, smart sentence chunking, inline [pause Xs] timing, and pitch-preserving speed control.",
-  "changelog": "Load from script now uses Core rawFileUrl so it works even without Script Editor installed.",
+  "tagline": "Chatterbox AI voice generation & cloning (GPU, optional CPU switch)",
+  "description": "Local Chatterbox Main 500M TTS with zero-shot voice cloning, smart sentence chunking, inline [pause Xs] timing, pitch-preserving speed control, and GPU/CPU quick switching for GPU PCs.",
+  "changelog": "Renamed to Voice Studio Pro (GPU) and added Auto/GPU/CPU dropdown switching with CPU thread cap and low-VRAM hint.",
   "icon": "Mic",
   "accent": "text-accent",
-  "order": 60,
+  "order": 61,
   "requires_gpu": true,
-  "min_core_version": "0.3.0",
+  "min_core_version": "0.3.2",
   "ui_slots": {
     "sidebar": {
-      "label": "Voice Studio",
+      "label": "Voice Studio Pro",
       "mode": "deck"
     },
     "deck": "VoiceStudioDeck"

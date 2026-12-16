@@ -217,6 +217,8 @@ export default function VoiceStudioDeck({
   onClose,
   onRefreshProjects,
   onNotify,
+  onOpenManager,
+  settingsVersion,
 }) {
   const textareaRef = useRef(null)
   const seenCompletedRef = useRef(new Set())
@@ -252,6 +254,7 @@ export default function VoiceStudioDeck({
   const [probingRef, setProbingRef] = useState(false)
   const [refDragActive, setRefDragActive] = useState(false)
 
+  const [deviceMode, setDeviceMode] = useState('auto')
   const [targetFolder, setTargetFolder] = useState('')
   const [filename, setFilename] = useState('')
   const [outputFormat, setOutputFormat] = useState('wav')
@@ -310,6 +313,9 @@ export default function VoiceStudioDeck({
       if (statusRes.ok) {
         const sData = await statusRes.json()
         setStatus(sData)
+        if (sData?.compute?.preferred_compute_device) {
+          setDeviceMode(sData.compute.preferred_compute_device)
+        }
       }
       if (jobsRes.ok) {
         const jData = await jobsRes.json()
@@ -344,7 +350,7 @@ export default function VoiceStudioDeck({
 
   useEffect(() => {
     loadStatusAndJobs()
-  }, [loadStatusAndJobs])
+  }, [loadStatusAndJobs, settingsVersion])
 
   const activeJobs = useMemo(
     () =>
@@ -546,6 +552,7 @@ export default function VoiceStudioDeck({
           repetition_penalty: repetitionPenalty,
           pause_ms: pauseMs,
           speed,
+          device: deviceMode,
         }),
       })
       const data = await res.json().catch(() => ({}))
@@ -576,20 +583,50 @@ export default function VoiceStudioDeck({
     }
   }
 
+  const handleDeviceChange = async (nextDev) => {
+    setDeviceMode(nextDev)
+    try {
+      const res = await fetch(`${API_URL}/api/voice/settings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ preferred_compute_device: nextDev }),
+      })
+      if (res.ok) await loadStatusAndJobs()
+    } catch {
+      // Ignore transient error
+    }
+  }
+
   const gpu = status?.gpu
+  const vramFreeMb = Number(status?.hardware?.vram_free_mb || 0)
+  const effectiveDevice = status?.effective_device || (deviceMode === 'cpu' ? 'cpu' : 'cuda')
+  const lowVram = Boolean(gpu?.eligible && effectiveDevice === 'cuda' && vramFreeMb > 0 && vramFreeMb < 4200)
   const isReady = Boolean(gpu?.eligible && status?.engine_installed && status?.model_cached)
   const pauseChips = status?.pause_tags || DEFAULT_PAUSE_CHIPS
   const durationHint = estimateSpeechDuration(text, speed)
 
   return (
     <ToolDeckShell
-      title="Voice Studio"
-      subtitle="· Chatterbox Main 500M (GPU)"
+      title="Voice Studio Pro"
+      subtitle="· Chatterbox Main 500M"
       icon={AudioLines}
       iconClassName="text-accent"
       onClose={onClose}
       headerExtra={
         <>
+          {gpu?.eligible && (
+            <Select
+              size="xs"
+              value={deviceMode}
+              onChange={(e) => handleDeviceChange(e.target.value)}
+              title="Execution device (synced with Preferences)"
+              aria-label="Compute device"
+            >
+              <option value="auto">Auto (GPU)</option>
+              <option value="cuda">GPU (CUDA)</option>
+              <option value="cpu">CPU (Slow · RAM)</option>
+            </Select>
+          )}
           {gpu?.eligible && (
             <Badge
               tone={activeJobs.length > 0 ? 'info' : 'accent'}
@@ -758,7 +795,38 @@ export default function VoiceStudioDeck({
         </div>
       ) : (
         /* STATE 3: READY -> ELEVENLABS-STYLE MAIN 500M VOICE STUDIO */
-        <form onSubmit={handleGenerate} className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch min-h-0 flex-1">
+        <>
+          {effectiveDevice === 'cpu' ? (
+            <Alert tone="info" compact>
+              Running Chatterbox on CPU ({status?.effective_threads || 2} threads, system RAM) — slower, keeps GPU VRAM free. For fast CPU speech, use{' '}
+              <strong className="text-ink">Voice Studio Lite</strong>.
+            </Alert>
+          ) : lowVram ? (
+            <Alert tone="warning" compact>
+              <span className="inline-flex flex-wrap items-center gap-2">
+                <span>
+                  Low free VRAM ({(vramFreeMb / 1024).toFixed(1)} GB free; Chatterbox needs ~4.2 GB).
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleDeviceChange('cpu')}
+                  className="underline font-medium cursor-pointer"
+                >
+                  Switch to CPU
+                </button>
+                {onOpenManager && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenManager('modules')}
+                    className="underline cursor-pointer"
+                  >
+                    Voice Studio Lite
+                  </button>
+                )}
+              </span>
+            </Alert>
+          ) : null}
+          <form onSubmit={handleGenerate} className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch min-h-0 flex-1">
           {/* Left 7 cols: Script + Pause Cues + Reference Voice Clone DropZone */}
           <div className="lg:col-span-7 flex flex-col gap-2 min-h-0">
             <div className="flex flex-wrap items-center justify-between gap-1.5">
@@ -1127,6 +1195,7 @@ export default function VoiceStudioDeck({
             )}
           </div>
         </form>
+        </>
       )}
 
       {error && (
