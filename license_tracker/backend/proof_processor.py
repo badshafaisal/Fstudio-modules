@@ -13,6 +13,7 @@ import uuid
 from PIL import Image, ImageDraw, ImageFont
 
 MAX_PROOF_WIDTH = 1500
+MAX_PROOF_HEIGHT = 15000  # WebP hard spec limit is 16,383 px; leave headroom for footer
 WEBP_QUALITY = 82
 FOOTER_HEIGHT = 34
 
@@ -63,15 +64,22 @@ def process_and_save_proof_image(
     with Image.open(io.BytesIO(raw_bytes)) as opened:
         img = opened.convert("RGB")
 
-    # Only downscale very wide screenshots (>1500px) so small license text stays razor sharp
-    if img.width > MAX_PROOF_WIDTH:
-        ratio = MAX_PROOF_WIDTH / float(img.width)
-        new_h = max(1, int(round(img.height * ratio)))
-        img = img.resize((MAX_PROOF_WIDTH, new_h), Image.Resampling.LANCZOS)
+    # Only downscale very wide (>1500px) or ultra-tall (>15000px WebP limit) screenshots
+    scale = min(
+        1.0,
+        MAX_PROOF_WIDTH / float(img.width) if img.width > MAX_PROOF_WIDTH else 1.0,
+        MAX_PROOF_HEIGHT / float(img.height) if img.height > MAX_PROOF_HEIGHT else 1.0,
+    )
+    if scale < 1.0:
+        new_w = max(1, int(round(img.width * scale)))
+        new_h = max(1, int(round(img.height * scale)))
+        img = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
 
     if not already_stamped:
         out_w = img.width
-        out_h = img.height + FOOTER_HEIGHT
+        is_narrow = out_w < 520
+        footer_h = 44 if is_narrow else FOOTER_HEIGHT
+        out_h = img.height + footer_h
         canvas = Image.new("RGB", (out_w, out_h), (12, 16, 22))
         canvas.paste(img, (0, 0))
         draw = ImageDraw.Draw(canvas)
@@ -84,13 +92,17 @@ def process_and_save_proof_image(
         font = _load_footer_font(size=13 if out_w >= 800 else 11)
 
         pad_x = 12
-        right_w = int(draw.textlength(right_label, font=font))
-        max_left_w = max(80, out_w - right_w - pad_x * 3 - 14)
-        left_label = _truncate_text_to_width(draw, f"URL: {url_part}", font, max_left_w)
-
-        text_y = img.height + (FOOTER_HEIGHT - 14) // 2
-        draw.text((pad_x, text_y), left_label, fill=(228, 232, 240), font=font)
-        draw.text((out_w - right_w - pad_x, text_y), right_label, fill=(34, 211, 197), font=font)
+        if is_narrow:
+            left_label = _truncate_text_to_width(draw, f"URL: {url_part}", font, max(60, out_w - pad_x * 2))
+            draw.text((pad_x, img.height + 6), left_label, fill=(228, 232, 240), font=font)
+            draw.text((pad_x, img.height + 24), right_label, fill=(34, 211, 197), font=font)
+        else:
+            right_w = int(draw.textlength(right_label, font=font))
+            max_left_w = max(80, out_w - right_w - pad_x * 3 - 14)
+            left_label = _truncate_text_to_width(draw, f"URL: {url_part}", font, max_left_w)
+            text_y = img.height + (footer_h - 14) // 2
+            draw.text((pad_x, text_y), left_label, fill=(228, 232, 240), font=font)
+            draw.text((out_w - right_w - pad_x, text_y), right_label, fill=(34, 211, 197), font=font)
         img = canvas
 
     dest_webp.parent.mkdir(parents=True, exist_ok=True)

@@ -169,6 +169,19 @@ def list_and_reconcile_service(project_path: str, scope: str = "licensed_and_ima
     }
 
 
+def _sync_auto_wayback(merged: dict[str, Any], old_row: dict[str, Any], updates: dict[str, Any]) -> None:
+    """Keep auto-generated web.archive.org/save/<url> links in sync when source_page_url changes."""
+    if "source_page_url" not in updates or "wayback_url" in updates:
+        return
+    old_wb = str(old_row.get("wayback_url") or "").strip()
+    if old_wb and not old_wb.startswith("https://web.archive.org/save/"):
+        return  # Preserve user-saved permanent /web/... archive snapshot URL
+    new_src = str(merged.get("source_page_url") or "").strip()
+    merged["wayback_url"] = (
+        f"https://web.archive.org/save/{new_src}" if new_src.startswith(("http://", "https://")) else ""
+    )
+
+
 def update_row_service(row_id: str, payload: LicenseRowUpdate) -> dict[str, Any]:
     row = get_row_by_id(row_id)
     if not row:
@@ -180,6 +193,7 @@ def update_row_service(row_id: str, payload: LicenseRowUpdate) -> dict[str, Any]
         merged[k] = "" if v is None else v
     if "license_type" in updates and "license_status" not in updates:
         merged["license_status"] = infer_license_status(merged["license_type"])
+    _sync_auto_wayback(merged, row, updates)
     saved = upsert_row(merged)
     backup = sync_hard_backup(saved["project_path"])
     return {"status": "ok", "row": _enrich_row(saved, saved["project_path"]), "backup": backup}
@@ -330,14 +344,27 @@ def capture_licensed_asset_service(
         existing_id = existing_same["id"]
         rel_img = existing_same["rel_path"]
         final_name = existing_same["file_name"]
-        final_proof = proof_name or str(existing_same.get("proof_file") or "")
+        old_proof = str(existing_same.get("proof_file") or "").strip()
+        if proof_name and old_proof and old_proof != proof_name:
+            old_p = (proof_dir / Path(old_proof).name).resolve()
+            if proof_dir in old_p.parents and old_p.is_file():
+                old_p.unlink(missing_ok=True)
+        final_proof = proof_name or old_proof
+        new_src = source_page_url or existing_same.get("source_page_url", "")
+        old_wb = str(existing_same.get("wayback_url") or "").strip()
+        if wayback_url:
+            final_wb = wayback_url
+        elif source_page_url and (not old_wb or old_wb.startswith("https://web.archive.org/save/")):
+            final_wb = f"https://web.archive.org/save/{new_src}" if new_src.startswith(("http://", "https://")) else ""
+        else:
+            final_wb = old_wb
         saved = upsert_row({
             **existing_same,
             "id": existing_id,
             "rel_path": rel_img,
             "file_name": final_name,
             "video_time": video_time or existing_same.get("video_time", ""),
-            "source_page_url": source_page_url or existing_same.get("source_page_url", ""),
+            "source_page_url": new_src,
             "original_source": original_source or existing_same.get("original_source", ""),
             "license_type": license_type or existing_same.get("license_type", ""),
             "license_status": infer_license_status(license_type or existing_same.get("license_type", ""), license_status),
@@ -346,7 +373,7 @@ def capture_licensed_asset_service(
             "author": author or existing_same.get("author", ""),
             "attribution_text": attribution_text or existing_same.get("attribution_text", ""),
             "changes_made": changes_made or existing_same.get("changes_made", ""),
-            "wayback_url": wayback_url or existing_same.get("wayback_url", ""),
+            "wayback_url": final_wb,
             "notes": notes or existing_same.get("notes", ""),
             "file_missing": False,
         })
@@ -401,6 +428,7 @@ def bulk_update_rows_service(payload: BulkLicenseUpdateRequest) -> dict[str, Any
             merged[k] = "" if v is None else v
         if "license_type" in patch and "license_status" not in patch:
             merged["license_status"] = infer_license_status(merged["license_type"])
+        _sync_auto_wayback(merged, row, patch)
         upsert_row(merged)
         updated_count += 1
     backup = sync_hard_backup(norm_proj)

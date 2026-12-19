@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { API_URL } from '@fstudio/sdk'
 
 async function parseJson(res, fallback) {
@@ -12,19 +12,25 @@ async function parseJson(res, fallback) {
 
 export function useLicenseTracker({ currentProject, scope, onRefreshProjects, onNotify }) {
   const [rows, setRows] = useState([])
-  const [stats, setStats] = useState({
-    total: 0,
-    safe_pd: 0,
-    attribution: 0,
-    risky: 0,
-    licensed: 0,
-    missing_proof: 0,
-    unverified: 0,
-    file_missing: 0,
-  })
   const [loading, setLoading] = useState(false)
   const [backupNotice, setBackupNotice] = useState('')
   const [error, setError] = useState('')
+
+  // Derived reactively from rows so inline edits, bulk CSV saves, and proof uploads
+  // update every filter chip count and the Risky alert banner instantly.
+  const stats = useMemo(
+    () => ({
+      total: rows.length,
+      safe_pd: rows.filter((r) => r.license_status === 'safe_pd').length,
+      attribution: rows.filter((r) => r.license_status === 'attribution').length,
+      risky: rows.filter((r) => r.license_status === 'risky' && !r.file_missing).length,
+      licensed: rows.filter((r) => ['licensed', 'ai_generated', 'fair_use'].includes(r.license_status)).length,
+      missing_proof: rows.filter((r) => !r.proof_file && !r.file_missing).length,
+      unverified: rows.filter((r) => r.license_status === 'unverified' && !r.file_missing).length,
+      file_missing: rows.filter((r) => r.file_missing).length,
+    }),
+    [rows]
+  )
 
   const projectPath = currentProject?.path || ''
 
@@ -41,7 +47,6 @@ export function useLicenseTracker({ currentProject, scope, onRefreshProjects, on
       )
       const data = await parseJson(res, 'Failed to load license table')
       setRows(Array.isArray(data.rows) ? data.rows : [])
-      if (data.stats) setStats(data.stats)
       if (data.backup?.csv_warning) {
         setBackupNotice(data.backup.csv_warning)
       } else if (data.restored_from_backup > 0) {
