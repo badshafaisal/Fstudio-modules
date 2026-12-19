@@ -8,7 +8,7 @@ function collectTextFiles(node) {
   for (const child of node.children) {
     if (child.type === 'file' && (child.kind === 'text' || child.kind === 'subtitle')) {
       list.push(child)
-    } else if (child.type === 'folder') {
+    } else if (child.type === 'folder' && child.name !== 'license_proof') {
       list.push(...collectTextFiles(child))
     }
   }

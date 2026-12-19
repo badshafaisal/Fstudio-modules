@@ -1,0 +1,46 @@
+{
+  "schema_version": "fstudio.module.v1",
+  "id": "license_tracker",
+  "name": "License Tracker",
+  "version": "2.0.1",
+  "category": "Media & Audio",
+  "tagline": "Public Domain & copyright sheet, proof screenshots & ZIP export",
+  "description": "Fast Excel-style copyright & public domain tracker for project media: dual Normal vs Licensed uploads, auto + manual metadata from any website, Ctrl+V proof screenshots, live hard-saved CSV/JSON backups that survive DB resets, SHA-256 rename sync, 1-click YouTube Content ID dispute text, and full .xlsx/.zip proof packages.",
+  "icon": "FileText",
+  "accent": "text-accent",
+  "order": 35,
+  "requires_gpu": false,
+  "min_core_version": "0.3.0",
+  "ui_slots": {
+    "sidebar": {
+      "label": "License Tracker",
+      "mode": "deck"
+    },
+    "deck": "LicenseTrackerDeck"
+  },
+  "backend": {
+    "entry": "backend/router.py",
+    "hooks": "backend/hooks.py",
+    "api_prefix": "/api/licenses",
+    "job_namespace": "licenses"
+  },
+  "frontend": {
+    "entry": "frontend/index.jsx",
+    "prod_entry": "frontend/dist/index.mjs"
+  },
+  "dependencies": {
+    "python_env": "core",
+    "python_packages": [],
+    "npm_packages": []
+  },
+  "size_estimates_mb": {
+    "code": 0.05,
+    "python_deps": 0,
+    "default_model": 0
+  },
+  "models": [],
+  "db_tables": [
+    "media_licenses"
+  ],
+  "restart_on_uninstall": "never"
+}
