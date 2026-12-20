@@ -11,6 +11,7 @@ from backend.app.shared.ffmpeg_client import (
     run_ffmpeg_convert,
 )
 from backend.app.shared.file_helpers import detect_media_kind, unique_dest_path
+from backend.app.shared.thumb_service import ensure_media_thumbnail
 from .schemas import TransferToProjectRequest
 
 AUTO_SUBFOLDER_BY_KIND: dict[str, str] = {
@@ -147,6 +148,17 @@ def resolve_inbox_preview(path: str) -> Path:
     if preview_file is None:
         raise HTTPException(status_code=404, detail="No preview available for this file.")
     return preview_file
+
+
+def resolve_inbox_thumbnail(path: str) -> tuple[Path, str]:
+    base, target = _resolve_inbox_path(path, allow_root=False)
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="Media file not found in Global Downloads.")
+    cache_key = f"inbox::{base}::{target.relative_to(base).as_posix()}"
+    result = ensure_media_thumbnail(target, cache_key=cache_key, preview_key=cache_key)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Thumbnail not available for this file.")
+    return result
 
 
 def _unique_folder_dest(dest_dir: Path, name: str) -> Path:

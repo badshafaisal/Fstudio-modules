@@ -1,0 +1,46 @@
+{
+  "schema_version": "fstudio.module.v1",
+  "id": "research_hub",
+  "name": "Research Hub",
+  "version": "1.0.0",
+  "category": "Writing & AI",
+  "tagline": "Auto-categorized YouTube, Wikipedia & web research with in-app player",
+  "description": "Project-scoped research workspace for video creators: 1-click link capture from Chrome Companion, automatic categorization (YouTube Videos & Shorts, Wikipedia, Archives, Social, AI Chats, Websites), adaptive 9:16 & 16:9 in-app iframe player, timestamped clip notes, workflow stages, 1-click Sources/AI Brief export, and project-local JSON/Markdown backup.",
+  "icon": "BookOpen",
+  "accent": "text-accent",
+  "order": 15,
+  "requires_gpu": false,
+  "min_core_version": "0.3.0",
+  "ui_slots": {
+    "sidebar": {
+      "label": "Research Hub",
+      "mode": "deck"
+    },
+    "deck": "ResearchHubDeck"
+  },
+  "backend": {
+    "entry": "backend/router.py",
+    "hooks": "backend/hooks.py",
+    "api_prefix": "/api/research",
+    "job_namespace": "research"
+  },
+  "frontend": {
+    "entry": "frontend/index.jsx",
+    "prod_entry": "frontend/dist/index.mjs"
+  },
+  "dependencies": {
+    "python_env": "core",
+    "python_packages": [],
+    "npm_packages": []
+  },
+  "size_estimates_mb": {
+    "code": 0.05,
+    "python_deps": 0,
+    "default_model": 0
+  },
+  "models": [],
+  "db_tables": [
+    "research_items"
+  ],
+  "restart_on_uninstall": "never"
+}

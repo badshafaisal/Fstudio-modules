@@ -58,6 +58,7 @@ function formatReadTime(words) {
 export default function ScriptEditor({
   file,
   maximized = false,
+  extraToolbarActions = null,
   onSaved,
   onDirtyChange,
   onNotify,
@@ -95,15 +96,21 @@ export default function ScriptEditor({
     setMonoMode(isCodeLikeFile(file?.name))
   }, [file?.name])
 
-  // Load UTF-8 text from backend scripts service
+  const isMaster = file?.source === 'master'
+
+  // Load UTF-8 text from backend scripts service (supports both project & Master Library files)
   useEffect(() => {
-    if (!file?.path) return
+    if (!file?.path && !file?.name) return
     let active = true
     setLoading(true)
     setError('')
     setJustSaved(false)
 
-    fetch(`${API_URL}/api/scripts/text?path=${encodeURIComponent(file.path)}`)
+    const url = isMaster
+      ? `${API_URL}/api/scripts/master/text?name=${encodeURIComponent(file.name)}`
+      : `${API_URL}/api/scripts/text?path=${encodeURIComponent(file.path)}`
+
+    fetch(url)
       .then(async (res) => {
         const data = await res.json().catch(() => ({}))
         if (!res.ok) throw new Error(data.detail || 'Could not load text file')
@@ -126,18 +133,22 @@ export default function ScriptEditor({
     return () => {
       active = false
     }
-  }, [file?.path])
+  }, [file?.path, file?.name, isMaster])
 
   const handleSave = useCallback(
     async (silent = false) => {
-      if (!file?.path || saving) return
+      if ((!file?.path && !file?.name) || saving) return
       setSaving(true)
       setError('')
       try {
-        const res = await fetch(`${API_URL}/api/scripts/text`, {
+        const url = isMaster ? `${API_URL}/api/scripts/master` : `${API_URL}/api/scripts/text`
+        const body = isMaster
+          ? { name: file.name, content }
+          : { path: file.path, content }
+        const res = await fetch(url, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ path: file.path, content }),
+          body: JSON.stringify(body),
         })
         const data = await res.json().catch(() => ({}))
         if (!res.ok) throw new Error(data.detail || 'Failed to save file')
@@ -153,7 +164,7 @@ export default function ScriptEditor({
         setSaving(false)
       }
     },
-    [file?.path, file?.name, content, saving, onSaved, onNotify]
+    [file?.path, file?.name, isMaster, content, saving, onSaved, onNotify]
   )
 
   // Optional debounced Auto-Save (1.2s after typing stops)
@@ -397,6 +408,7 @@ export default function ScriptEditor({
           >
             Save
           </Button>
+          {extraToolbarActions}
         </div>
       </div>
 

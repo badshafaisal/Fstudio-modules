@@ -2,7 +2,7 @@
   "schema_version": "fstudio.module.v1",
   "id": "downloader",
   "name": "URL Downloader",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "category": "Media & Audio",
   "tagline": "YouTube/URL -> DaVinci .mov, audio or image",
   "description": "Background yt-dlp queue with HTTP/SOCKS5 proxy support, smart folder routing, MP4 preview proxies, and DaVinci Resolve DNxHR/H.264+PCM .mov export.",

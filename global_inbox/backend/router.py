@@ -5,6 +5,7 @@ from .service import (
     list_inbox_service,
     resolve_inbox_preview,
     resolve_inbox_raw,
+    resolve_inbox_thumbnail,
     transfer_to_project_service,
 )
 
@@ -28,6 +29,16 @@ def stream_inbox_raw(path: str = Query(...)):
 @router.get("/preview")
 def stream_inbox_preview(path: str = Query(...)):
     return FileResponse(resolve_inbox_preview(path), media_type="video/mp4")
+
+
+@router.get("/thumb")
+def stream_inbox_thumbnail(path: str = Query(...)):
+    thumb_path, mime = resolve_inbox_thumbnail(path)
+    return FileResponse(
+        thumb_path,
+        media_type=mime,
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
 
 
 @router.post("/transfer")

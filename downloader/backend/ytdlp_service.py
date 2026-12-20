@@ -269,17 +269,35 @@ def _run_download_job(
             downloaded_path = max(candidates, key=lambda p: p.stat().st_size)
 
         job_queue.update(job_id, title=downloaded_path.stem)
-        rel_output, preview_ready = convert_and_finalize(
-            job_id=job_id,
-            downloaded_path=downloaded_path,
-            tmp_job_dir=tmp_job_dir,
-            base_projects_dir=base_projects_dir,
-            target_dir=target_dir,
-            media_type=media_type,
-            mode=mode,
-            keep_original=keep_original,
-            env=env,
-        )
+        # Check free disk space BEFORE heavy DNxHR / FFmpeg conversion to fail fast cleanly
+        min_bytes = 1_200_000_000 if str(mode).startswith("davinci_dnxhr") else 250_000_000
+        for check_dir in (tmp_job_dir, target_dir):
+            try:
+                free_b = shutil.disk_usage(check_dir).free
+            except OSError:
+                continue
+            if free_b < min_bytes:
+                free_gb = free_b / (1024 ** 3)
+                hint = (
+                    "Switch format to 'Original .mp4' or 'DNxHR LB (Proxy)', or free up disk space."
+                    if str(mode).startswith("davinci_dnxhr")
+                    else "Free up disk space on your projects drive and retry."
+                )
+                raise RuntimeError(f"Not enough free disk space ({free_gb:.2f} GB left). {hint}")
+
+        # Serialize heavy FFmpeg conversion so multiple DNxHR jobs never fill disk or choke CPU simultaneously
+        with job_queue.heavy_slot(job_id, waiting_detail="Waiting for another conversion/render to finish..."):
+            rel_output, preview_ready = convert_and_finalize(
+                job_id=job_id,
+                downloaded_path=downloaded_path,
+                tmp_job_dir=tmp_job_dir,
+                base_projects_dir=base_projects_dir,
+                target_dir=target_dir,
+                media_type=media_type,
+                mode=mode,
+                keep_original=keep_original,
+                env=env,
+            )
 
         job_queue.update(
             job_id,
@@ -295,7 +313,17 @@ def _run_download_job(
         if job_queue.is_cancelled(job_id):
             job_queue.update(job_id, status="cancelled", speed="", eta="")
         else:
-            job_queue.update(job_id, status="error", speed="", eta="", error=str(exc))
+            err_msg = str(exc)
+            if "No space left on device" in err_msg:
+                try:
+                    free_gb = shutil.disk_usage(target_dir).free / (1024 ** 3)
+                except OSError:
+                    free_gb = 0.0
+                err_msg = (
+                    f"Disk full ({free_gb:.2f} GB free) while converting to {mode}. "
+                    "Switch URL Downloader format to 'Original .mp4' or 'DNxHR LB', or free up space on your drive."
+                )
+            job_queue.update(job_id, status="error", speed="", eta="", error=err_msg)
     finally:
         job_queue.finish_cleanup(job_id)
         shutil.rmtree(tmp_job_dir, ignore_errors=True)

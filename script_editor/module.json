@@ -2,7 +2,7 @@
   "schema_version": "fstudio.module.v1",
   "id": "script_editor",
   "name": "Script Editor",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "category": "Writing",
   "tagline": "Edit scripts, prompts, .md & .srt files live",
   "description": "In-workspace text and script editor with Ctrl+S saving, unsaved indicator, word/line count, and editable text inside the preview modal.",

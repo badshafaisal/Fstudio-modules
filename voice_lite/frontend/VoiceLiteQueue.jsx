@@ -55,7 +55,7 @@ function InlineAudioPlayer({ job, activePlayJobId, onPlayStart }) {
       <audio
         ref={audioRef}
         src={src}
-        preload="metadata"
+        preload="none"
         onPlay={() => setPlaying(true)}
         onPause={() => setPlaying(false)}
         onEnded={() => {

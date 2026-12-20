@@ -35,6 +35,7 @@ export default function RecentTakesList({ takes }) {
             </div>
             <audio
               controls
+              preload="none"
               src={`${API_URL}/api/projects/raw?path=${encodeURIComponent(item.path)}`}
               className="h-7 max-w-[220px]"
             />

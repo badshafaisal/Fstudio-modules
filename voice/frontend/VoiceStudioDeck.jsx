@@ -194,7 +194,7 @@ function VoiceQueueAudioPlayer({ job, activePlayJobId, onPlayStart }) {
       <audio
         ref={audioRef}
         src={rawFileUrl(job.output_file)}
-        preload="metadata"
+        preload="none"
         onLoadedMetadata={(e) => {
           if (Number.isFinite(e.currentTarget.duration)) {
             setDuration(e.currentTarget.duration)
