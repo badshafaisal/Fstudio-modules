@@ -2,7 +2,7 @@
 import json
 from typing import Any
 from fastapi import HTTPException
-from backend.app.core.path_guard import get_projects_root, resolve_safe_path
+from backend.app.core.path_guard import resolve_safe_path, to_project_rel
 from .metadata_enricher import enrich_url_metadata
 from .repository import (
     build_research_markdown,
@@ -19,11 +19,10 @@ from .url_classifier import classify_url
 
 
 def _norm_project(project_path: str) -> str:
-    base = get_projects_root()
     project_dir = resolve_safe_path(project_path, allow_root=False)
     if not project_dir.is_dir():
         raise HTTPException(status_code=404, detail="Project folder not found.")
-    return project_dir.relative_to(base).as_posix()
+    return to_project_rel(project_dir)
 
 
 def _compute_stats(items: list[dict[str, Any]]) -> dict[str, Any]:

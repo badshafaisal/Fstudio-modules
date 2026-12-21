@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 import uuid
 from backend.app.core.database import get_connection
-from backend.app.core.path_guard import get_projects_root, resolve_safe_path
+from backend.app.core.path_guard import resolve_safe_path, to_project_rel
 from .hooks import ensure_research_tables
 
 BACKUP_SUBDIR = ".fstudio_research"
@@ -193,10 +193,9 @@ def build_research_markdown(project_path: str, items: list[dict[str, Any]]) -> s
 
 def sync_research_backup(project_path: str) -> dict[str, Any]:
     """Atomically write project-local JSON & Markdown backup inside <project>/.fstudio_research/."""
-    base = get_projects_root()
     project_dir = resolve_safe_path(project_path, allow_root=False)
     backup_dir = (project_dir / BACKUP_SUBDIR).resolve()
-    if base not in backup_dir.parents:
+    if project_dir not in backup_dir.parents:
         return {"ok": False}
 
     items = list_project_items(project_path)
@@ -213,8 +212,8 @@ def sync_research_backup(project_path: str) -> dict[str, Any]:
     _atomic_write_text(md_path, build_research_markdown(project_path, items))
     return {
         "ok": True,
-        "json_path": json_path.relative_to(base).as_posix(),
-        "md_path": md_path.relative_to(base).as_posix(),
+        "json_path": to_project_rel(json_path),
+        "md_path": to_project_rel(md_path),
     }
 
 

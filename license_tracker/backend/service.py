@@ -6,7 +6,7 @@ import re
 from typing import Any
 import uuid
 from fastapi import HTTPException, UploadFile
-from backend.app.core.path_guard import get_projects_root, resolve_safe_path
+from backend.app.core.path_guard import get_projects_root, resolve_safe_path, to_project_rel
 from backend.app.shared.file_helpers import detect_media_kind
 from .file_ops import (
     MAX_UPLOAD_BYTES,
@@ -63,7 +63,7 @@ def list_and_reconcile_service(project_path: str, scope: str = "licensed_and_ima
     project_dir = resolve_safe_path(project_path, allow_root=False)
     if not project_dir.is_dir():
         raise HTTPException(status_code=404, detail="Project folder not found.")
-    norm_proj = project_dir.relative_to(base).as_posix()
+    norm_proj = to_project_rel(project_dir)
 
     restored = hydrate_from_disk_if_needed(norm_proj)
     existing_rows = list_project_rows(norm_proj)
@@ -80,7 +80,7 @@ def list_and_reconcile_service(project_path: str, scope: str = "licensed_and_ima
     dirty = restored > 0
 
     for fpath in disk_files:
-        rel = fpath.relative_to(base).as_posix()
+        rel = to_project_rel(fpath)
         disk_rel_set.add(rel)
 
         # Priority 1: Exact rel_path match (handles in-place edits/crops cleanly)
@@ -253,10 +253,9 @@ def upload_proof_service(row_id: str, proof_file: UploadFile, already_stamped: b
 
 def save_normal_assets_service(project_path: str, files: list[UploadFile]) -> dict[str, Any]:
     """Box 1: Fast normal asset upload straight into 04_Images_and_Thumbnails/Assets/."""
-    base = get_projects_root()
     project_dir = resolve_safe_path(project_path, allow_root=False)
     assets_dir = (project_dir / ASSETS_SUBDIR).resolve()
-    if base not in assets_dir.parents:
+    if project_dir not in assets_dir.parents:
         raise HTTPException(status_code=400, detail="Invalid project path.")
     assets_dir.mkdir(parents=True, exist_ok=True)
 
@@ -266,7 +265,7 @@ def save_normal_assets_service(project_path: str, files: list[UploadFile]) -> di
         stem, ext = sanitize_filename(up.filename or "asset.png", fallback_stem="asset", fallback_ext=ext_guess)
         dest = unique_path(assets_dir, stem, ext)
         write_upload_atomic(up, dest)
-        saved_paths.append(dest.relative_to(base).as_posix())
+        saved_paths.append(to_project_rel(dest))
     return {"status": "ok", "uploaded": saved_paths}
 
 
@@ -294,7 +293,7 @@ def capture_licensed_asset_service(
     project_dir = resolve_safe_path(project_path, allow_root=False)
     if not project_dir.is_dir():
         raise HTTPException(status_code=404, detail="Project folder not found.")
-    norm_proj = project_dir.relative_to(base).as_posix()
+    norm_proj = to_project_rel(project_dir)
     lic_dir = project_licensed_dir(norm_proj, create=True)
     proof_dir = project_proof_dir(norm_proj, create=True)
 
@@ -323,7 +322,7 @@ def capture_licensed_asset_service(
         )
         proof_name = proof_dest.name
 
-    rel_img = dest_img.relative_to(base).as_posix()
+    rel_img = to_project_rel(dest_img)
     img_sha = file_sha256(dest_img)
 
     # Deduplicate: if exact same image SHA-256 already exists in Licensed_Assets/, update that row & remove duplicate file
@@ -416,7 +415,7 @@ def capture_licensed_asset_service(
 def bulk_update_rows_service(payload: BulkLicenseUpdateRequest) -> dict[str, Any]:
     """Update multiple CSV rows atomically and flush copyright_log.csv + copyright_log.json once."""
     project_dir = resolve_safe_path(payload.project_path, allow_root=False)
-    norm_proj = project_dir.relative_to(get_projects_root()).as_posix()
+    norm_proj = to_project_rel(project_dir)
     updated_count = 0
     for item in payload.updates:
         row = get_row_by_id(item.id)
@@ -453,7 +452,7 @@ def rename_asset_service(payload: RenameAssetRequest) -> dict[str, Any]:
         ext = src.suffix.lower()
     new_name = f"{stem}{ext}"
     dest = (src.parent / new_name).resolve()
-    if base not in dest.parents or dest.parent != src.parent:
+    if dest.parent != src.parent:
         raise HTTPException(status_code=400, detail="Invalid filename.")
     if dest != src and dest.exists():
         raise HTTPException(status_code=409, detail=f"A file named '{new_name}' already exists in this folder.")
@@ -469,7 +468,7 @@ def rename_asset_service(payload: RenameAssetRequest) -> dict[str, Any]:
             if file_sha256(old_asset) == row["file_sha256"]:
                 old_asset.rename(new_asset)
 
-    new_rel = dest.relative_to(base).as_posix()
+    new_rel = to_project_rel(dest)
     saved = upsert_row({**row, "rel_path": new_rel, "file_name": dest.name, "file_missing": False})
     backup = sync_hard_backup(saved["project_path"])
     return {"status": "ok", "row": _enrich_row(saved, saved["project_path"]), "backup": backup}
@@ -478,7 +477,7 @@ def rename_asset_service(payload: RenameAssetRequest) -> dict[str, Any]:
 def cleanup_rows_service(payload: CleanupMissingRequest) -> dict[str, Any]:
     """Explicitly remove chosen rows (and optionally their proof screenshots) with user confirmation."""
     project_dir = resolve_safe_path(payload.project_path, allow_root=False)
-    norm_proj = project_dir.relative_to(get_projects_root()).as_posix()
+    norm_proj = to_project_rel(project_dir)
     proof_dir = project_proof_dir(norm_proj, create=False)
 
     removed = 0
@@ -501,7 +500,7 @@ def export_package_service(payload: ExportPackageRequest) -> tuple[bytes, str, s
     """Build complete copyright package .zip and optionally save a copy into 06_Exports/."""
     base = get_projects_root()
     project_dir = resolve_safe_path(payload.project_path, allow_root=False)
-    norm_proj = project_dir.relative_to(base).as_posix()
+    norm_proj = to_project_rel(project_dir)
 
     # Reconcile first so package always has latest filenames & fresh CSV/JSON
     list_and_reconcile_service(norm_proj, scope="licensed_and_images")
@@ -522,7 +521,7 @@ def export_package_service(payload: ExportPackageRequest) -> tuple[bytes, str, s
             try:
                 tmp.write_bytes(zip_bytes)
                 os.replace(tmp, out_path)
-                saved_rel = out_path.relative_to(base).as_posix()
+                saved_rel = to_project_rel(out_path)
             finally:
                 if tmp.exists():
                     tmp.unlink(missing_ok=True)
@@ -539,7 +538,7 @@ def resolve_url_service(raw_url: str) -> dict[str, Any]:
 
 def check_duplicate_url_service(project_path: str, url: str) -> dict[str, Any]:
     project_dir = resolve_safe_path(project_path, allow_root=False)
-    norm_proj = project_dir.relative_to(get_projects_root()).as_posix()
+    norm_proj = to_project_rel(project_dir)
     clean = str(url or "").strip().rstrip("/").lower()
     if not clean:
         return {"duplicate": False, "matches": []}
@@ -559,7 +558,7 @@ def import_timeline_service(
     apply_changes: bool = False,
 ) -> dict[str, Any]:
     project_dir = resolve_safe_path(project_path, allow_root=False)
-    norm_proj = project_dir.relative_to(get_projects_root()).as_posix()
+    norm_proj = to_project_rel(project_dir)
     raw_bytes = timeline_file.file.read(10 * 1024 * 1024)
     if not raw_bytes:
         raise HTTPException(status_code=400, detail="Timeline file is empty.")

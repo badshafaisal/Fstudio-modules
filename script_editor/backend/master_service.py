@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import HTTPException
 from backend.app.core.config import settings
 from backend.app.core.database import get_app_setting, set_app_setting
-from backend.app.core.path_guard import get_projects_root, resolve_safe_path
+from backend.app.core.path_guard import get_projects_root, resolve_safe_path, to_project_rel
 from backend.app.shared.file_helpers import SUBTITLE_EXTS, TEXT_EXTS, unique_dest_path
 
 MAX_MASTER_BYTES = 5 * 1024 * 1024
@@ -184,10 +184,10 @@ def delete_master_script_service(name: str) -> dict[str, Any]:
 
 
 def list_project_scripts_service(project_path: str, include_internal: bool = False) -> dict[str, Any]:
-    base = get_projects_root()
     proj_dir = resolve_safe_path(project_path)
     if not proj_dir.is_dir():
         raise HTTPException(status_code=404, detail="Project folder not found.")
+    proj_rel = to_project_rel(proj_dir)
 
     items: list[dict[str, Any]] = []
     skip_dirs = {"license_proof", "Licensed_Assets"}
@@ -209,7 +209,7 @@ def list_project_scripts_service(project_path: str, include_internal: bool = Fal
                             continue
                         if ep.suffix.lower() not in ALLOWED_SCRIPT_EXTS:
                             continue
-                        rel_posix = ep.relative_to(base).as_posix()
+                        rel_posix = f"{proj_rel}/{ep.relative_to(proj_dir).as_posix()}"
                         rel_parent = ep.parent.relative_to(proj_dir).as_posix()
                         folder_label = "Root" if rel_parent == "." else rel_parent
                         st = entry.stat(follow_symlinks=False)
@@ -230,14 +230,13 @@ def list_project_scripts_service(project_path: str, include_internal: bool = Fal
             continue
 
     items.sort(key=lambda x: x["modified"], reverse=True)
-    return {"project_path": proj_dir.relative_to(base).as_posix(), "items": items}
+    return {"project_path": proj_rel, "items": items}
 
 
 def copy_master_to_project_service(name: str, project_path: str) -> dict[str, Any]:
     src = _resolve_master_file(name)
     if not src.is_file():
         raise HTTPException(status_code=404, detail="Master script not found.")
-    base = get_projects_root()
     proj_dir = resolve_safe_path(project_path)
     if not proj_dir.is_dir():
         raise HTTPException(status_code=404, detail="Project folder not found.")
@@ -249,7 +248,7 @@ def copy_master_to_project_service(name: str, project_path: str) -> dict[str, An
     return {
         "status": "ok",
         "name": dest.name,
-        "path": dest.relative_to(base).as_posix(),
+        "path": to_project_rel(dest),
     }
 
 

@@ -6,7 +6,7 @@ import time
 from typing import Callable
 from fastapi import HTTPException
 from backend.app.core.config import settings
-from backend.app.core.path_guard import get_projects_root, resolve_safe_path
+from backend.app.core.path_guard import get_projects_root, resolve_safe_path, to_project_rel
 from backend.app.shared.ffmpeg_client import (
     get_portable_env,
     probe_duration_seconds,
@@ -58,7 +58,7 @@ class ProjectAgentSandbox:
         if not resolved_proj.is_dir():
             raise HTTPException(status_code=404, detail=f"Project folder '{clean_proj}' not found.")
         self.project_dir = resolved_proj
-        self.project_rel = resolved_proj.relative_to(self.projects_root).as_posix()
+        self.project_rel = to_project_rel(resolved_proj)
         self.vision_analyzer = vision_analyzer
         self.image_generator = image_generator
 
@@ -88,7 +88,7 @@ class ProjectAgentSandbox:
         return candidate
 
     def to_projects_rel(self, path: Path) -> str:
-        return path.resolve().relative_to(self.projects_root).as_posix()
+        return to_project_rel(path)
 
     def to_local_rel(self, path: Path) -> str:
         resolved = path.resolve()

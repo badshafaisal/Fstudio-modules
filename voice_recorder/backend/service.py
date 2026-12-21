@@ -7,7 +7,7 @@ import time
 import uuid
 from fastapi import HTTPException, UploadFile
 from backend.app.core.config import settings
-from backend.app.core.path_guard import get_projects_root, resolve_safe_dir, resolve_safe_path
+from backend.app.core.path_guard import resolve_safe_dir, resolve_safe_path, to_project_rel
 from backend.app.shared.ffmpeg_client import probe_duration_seconds
 from backend.app.shared.file_helpers import AUDIO_EXTS
 from .audio_pipeline import FORMAT_EXT, resolve_codec_spec, transcode_audio_file
@@ -201,7 +201,7 @@ def save_recorded_take_service(
         duration = probe_duration_seconds(final_dest)
         return {
             "status": "ok",
-            "path": final_dest.relative_to(base_dir).as_posix(),
+            "path": to_project_rel(final_dest),
             "name": final_dest.name,
             "size": final_dest.stat().st_size,
             "duration": duration,
@@ -215,7 +215,6 @@ def save_recorded_take_service(
 
 def process_existing_audio_service(payload: ProcessExistingRequest) -> dict:
     """Apply DSP polish / trim / format conversion to an existing project audio file."""
-    base_dir = get_projects_root()
     source = resolve_safe_path(payload.source_path, allow_root=False)
     if not source.is_file():
         raise HTTPException(status_code=404, detail="Source audio file not found.")
@@ -256,7 +255,7 @@ def process_existing_audio_service(payload: ProcessExistingRequest) -> dict:
         os.replace(dest_stage, final_dest)
         return {
             "status": "ok",
-            "path": final_dest.relative_to(base_dir).as_posix(),
+            "path": to_project_rel(final_dest),
             "name": final_dest.name,
             "size": final_dest.stat().st_size,
             "duration": probe_duration_seconds(final_dest),

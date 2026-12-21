@@ -3,7 +3,7 @@ from pathlib import Path
 import re
 from typing import Any
 from fastapi import HTTPException
-from backend.app.core.path_guard import get_projects_root, resolve_safe_path
+from backend.app.core.path_guard import resolve_safe_path, to_project_rel
 from .preset_defaults import EMOJI_KEYWORDS
 from .schemas import (
     PacingConfig,
@@ -292,8 +292,7 @@ def save_draft_file(draft: SubtitleDraft, dest_path: Path) -> str:
         encoding="utf-8",
     )
     tmp.replace(dest_path)
-    base = get_projects_root()
-    return dest_path.relative_to(base).as_posix()
+    return to_project_rel(dest_path)
 
 
 def load_draft_by_rel_path(rel_path: str) -> tuple[Path, SubtitleDraft]:

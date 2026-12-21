@@ -6,8 +6,13 @@ from typing import Any
 from fastapi import HTTPException
 from backend.app.core.config import settings
 from backend.app.core.job_queue import job_queue, terminate_subprocess
-from backend.app.core.path_guard import get_projects_root, resolve_safe_dir, resolve_safe_path
-from backend.app.shared.ffmpeg_client import get_portable_env, resolve_ffmpeg_exe, run_ffmpeg_convert
+from backend.app.core.path_guard import get_projects_root, resolve_safe_dir, resolve_safe_path, to_project_rel
+from backend.app.shared.ffmpeg_client import (
+    delete_preview_and_thumb_caches,
+    get_portable_env,
+    resolve_ffmpeg_exe,
+    run_ffmpeg_convert,
+)
 from backend.app.shared.file_helpers import VIDEO_EXTS, sanitize_stem, unique_dest_path
 from .encoder_plan import EncodePlan, build_encode_plan, build_ffmpeg_commands, build_retry_plan
 from .prober import detect_capabilities, probe_video
@@ -20,9 +25,17 @@ DISK_SAFETY_MARGIN_BYTES = 64_000_000
 def _ensure_not_symlink_for_destructive(rel_path: str, action: SourceAction) -> None:
     if action not in {"trash", "delete"}:
         return
-    base = get_projects_root()
-    cleaned = (rel_path or "").strip().strip("/\\")
-    raw_candidate = base / cleaned
+    cleaned = (rel_path or "").strip().replace("\\", "/").strip("/")
+    parts = Path(cleaned).parts
+    if not parts:
+        return
+    from backend.app.core.project_mounts import list_project_mounts
+
+    mounts = list_project_mounts()
+    if parts[0] in mounts:
+        raw_candidate = Path(mounts[parts[0]]["abs_path"]) / Path(*parts[1:])
+    else:
+        raw_candidate = get_projects_root() / cleaned
     if raw_candidate.is_symlink():
         raise HTTPException(status_code=400, detail="Refusing to trash or delete a symlinked file.")
 
@@ -96,8 +109,10 @@ def video_to_audio_service(payload: VideoToAudioRequest) -> dict[str, Any]:
 
     source_note = "Original kept"
     if payload.source_action == "trash" and dest_file.resolve() != source.resolve():
+        delete_preview_and_thumb_caches(source, to_project_rel(source))
         source_note = move_to_trash(source, base)
     elif payload.source_action == "delete" and dest_file.resolve() != source.resolve():
+        delete_preview_and_thumb_caches(source, to_project_rel(source))
         source.unlink()
         source_note = "Original deleted permanently"
 
@@ -246,6 +261,7 @@ def _finalize_safely(
             note = move_to_trash(backup, projects_root)
             return candidate, note
         # Permanent delete + same path: os.replace atomically replaces source; DO NOT unlink candidate!
+        delete_preview_and_thumb_caches(source, to_project_rel(source))
         os.replace(str(tmp_out), str(candidate))
         return candidate, "Replaced original (deleted permanently)"
 
@@ -255,8 +271,10 @@ def _finalize_safely(
 
     source_note = "Original kept"
     if source_action == "trash" and final_dest.resolve() != src_resolved:
+        delete_preview_and_thumb_caches(source, to_project_rel(source))
         source_note = move_to_trash(source, projects_root)
     elif source_action == "delete" and final_dest.resolve() != src_resolved:
+        delete_preview_and_thumb_caches(source, to_project_rel(source))
         source.unlink()
         source_note = "Original deleted permanently"
     return final_dest, source_note
@@ -278,7 +296,7 @@ def _run_video_job(job_id: str, req: VideoProcessRequest) -> None:
             if eff_action == "delete" and not req.confirm_permanent_delete:
                 raise RuntimeError("Permanent deletion requires explicit confirmation.")
 
-            base, dest_dir = resolve_safe_dir(req.target_folder or source.parent.relative_to(get_projects_root()).as_posix())
+            base, dest_dir = resolve_safe_dir(req.target_folder or to_project_rel(source.parent))
             dest_dir.mkdir(parents=True, exist_ok=True)
 
             job_queue.update(job_id, status="verifying", percent=2.0, detail="Probing video metadata...")
@@ -408,7 +426,7 @@ def start_video_job(req: VideoProcessRequest) -> dict[str, Any]:
     if eff_action == "delete" and not req.confirm_permanent_delete:
         raise HTTPException(status_code=400, detail="Permanent deletion requires explicit confirmation.")
 
-    base, dest_dir = resolve_safe_dir(req.target_folder or source.parent.relative_to(get_projects_root()).as_posix())
+    base, dest_dir = resolve_safe_dir(req.target_folder or to_project_rel(source.parent))
     caps = detect_capabilities()
     if not caps["ffmpeg_available"]:
         raise HTTPException(status_code=503, detail="Portable FFmpeg not found in runtime/ffmpeg.")

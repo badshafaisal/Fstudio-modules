@@ -15,6 +15,7 @@ from backend.app.core.path_guard import (
     mask_proxy_url,
     resolve_safe_dir,
     resolve_safe_path,
+    to_project_rel,
     validate_proxy_url,
 )
 from backend.app.shared.ffmpeg_client import ensure_preview_mp4, get_portable_env
@@ -414,12 +415,11 @@ def start_download_service(payload: StartDownloadRequest) -> dict:
 
 
 def resolve_preview_proxy(path: str, auto_build: bool = True) -> Path:
-    base = get_projects_root()
     target = resolve_safe_path(path)
     if not target.is_file():
         raise HTTPException(status_code=404, detail="Media file not found.")
 
-    rel_posix = target.relative_to(base).as_posix()
+    rel_posix = to_project_rel(target)
     preview_file = ensure_preview_mp4(target, rel_posix, auto_build=auto_build)
     if preview_file is None:
         raise HTTPException(status_code=404, detail="No web preview proxy available for this file.")

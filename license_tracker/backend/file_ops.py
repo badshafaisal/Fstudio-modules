@@ -8,6 +8,7 @@ from urllib.parse import unquote, urlparse
 import uuid
 from fastapi import HTTPException, UploadFile
 import requests
+from backend.app.core.path_guard import to_project_rel
 from backend.app.shared.file_helpers import IMAGE_EXTS, VIDEO_EXTS
 from .metadata_fetcher import USER_AGENT, WIKIMEDIA_USER_AGENT, validate_public_http_url
 from .repository import ASSETS_SUBDIR, LICENSED_SUBDIR
@@ -119,19 +120,19 @@ def scan_project_media_files(project_dir: Path, scope: str = "licensed_and_image
 def copy_working_asset(project_dir: Path, base: Path, src_licensed: Path, sha: str) -> str:
     """Place a working video-editing copy in 04_Images_and_Thumbnails/Assets/ unless exact copy already exists."""
     assets_dir = (project_dir / ASSETS_SUBDIR).resolve()
-    if base not in assets_dir.parents:
+    if project_dir not in assets_dir.parents:
         return ""
     assets_dir.mkdir(parents=True, exist_ok=True)
     for existing in assets_dir.iterdir():
         if existing.is_file() and existing.stat().st_size == src_licensed.stat().st_size:
             if file_sha256(existing) == sha:
-                return existing.relative_to(base).as_posix()
+                return to_project_rel(existing)
     dest = unique_path(assets_dir, src_licensed.stem, src_licensed.suffix.lower())
     tmp = dest.with_name(f".{dest.name}.{uuid.uuid4().hex[:6]}.tmp")
     try:
         shutil.copy2(src_licensed, tmp)
         os.replace(tmp, dest)
-        return dest.relative_to(base).as_posix()
+        return to_project_rel(dest)
     finally:
         if tmp.exists():
             tmp.unlink(missing_ok=True)

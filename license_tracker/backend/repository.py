@@ -15,7 +15,7 @@ import re
 from typing import Any
 import uuid
 from backend.app.core.database import get_connection
-from backend.app.core.path_guard import get_projects_root, resolve_safe_path
+from backend.app.core.path_guard import get_projects_root, resolve_safe_path, to_project_rel
 from .hooks import ensure_license_tables
 
 LICENSED_SUBDIR = "04_Images_and_Thumbnails/Licensed_Assets"
@@ -144,9 +144,8 @@ def _csv_safe_cell(val: Any) -> str:
 def project_proof_dir(project_path: str, create: bool = False) -> Path:
     proj_dir = resolve_safe_path(project_path, allow_root=False)
     proof_dir = (proj_dir / PROOF_SUBDIR).resolve()
-    base = get_projects_root()
-    if base not in proof_dir.parents:
-        raise ValueError("Proof directory escapes projects root.")
+    if proj_dir not in proof_dir.parents:
+        raise ValueError("Proof directory escapes project root.")
     if create:
         proof_dir.mkdir(parents=True, exist_ok=True)
     return proof_dir
@@ -155,9 +154,8 @@ def project_proof_dir(project_path: str, create: bool = False) -> Path:
 def project_licensed_dir(project_path: str, create: bool = False) -> Path:
     proj_dir = resolve_safe_path(project_path, allow_root=False)
     lic_dir = (proj_dir / LICENSED_SUBDIR).resolve()
-    base = get_projects_root()
-    if base not in lic_dir.parents:
-        raise ValueError("Licensed directory escapes projects root.")
+    if proj_dir not in lic_dir.parents:
+        raise ValueError("Licensed directory escapes project root.")
     if create:
         lic_dir.mkdir(parents=True, exist_ok=True)
         (lic_dir / "license_proof").mkdir(parents=True, exist_ok=True)
@@ -338,10 +336,9 @@ def sync_hard_backup(project_path: str) -> dict[str, Any]:
     except OSError as exc:
         csv_warning = f"Could not refresh copyright_log.csv: {exc}"
 
-    base = get_projects_root()
     return {
-        "json_path": json_path.relative_to(base).as_posix(),
-        "csv_path": csv_path.relative_to(base).as_posix(),
+        "json_path": to_project_rel(json_path),
+        "csv_path": to_project_rel(csv_path),
         "row_count": len(rows),
         "csv_warning": csv_warning,
     }

@@ -4,7 +4,7 @@ import shutil
 from fastapi import HTTPException
 from backend.app.core.config import settings
 from backend.app.core.job_queue import job_queue
-from backend.app.core.path_guard import get_projects_root, resolve_safe_dir, resolve_safe_path
+from backend.app.core.path_guard import resolve_safe_dir, resolve_safe_path, to_project_rel
 from backend.app.shared.ffmpeg_client import (
     generate_minimal_preview_mp4,
     preview_cache_path,
@@ -141,8 +141,7 @@ def _write_srt_file(draft: SubtitleDraft, dest_srt: Path) -> str:
     tmp = dest_srt.with_suffix(".srt.tmp")
     tmp.write_text(build_srt(draft), encoding="utf-8")
     tmp.replace(dest_srt)
-    base = get_projects_root()
-    return dest_srt.relative_to(base).as_posix()
+    return to_project_rel(dest_srt)
 
 
 def _load_presets_map() -> dict[int, SubtitleStyleConfig]:
@@ -175,9 +174,9 @@ def _run_transcribe_job(job_id: str, payload: TranscribeRequest) -> None:
         if not src_path.is_file():
             raise RuntimeError("Source audio/video file not found.")
 
-        base, dest_dir = _resolve_default_subtitles_folder(payload.source_path, payload.target_folder)
+        _, dest_dir = _resolve_default_subtitles_folder(payload.source_path, payload.target_folder)
         dest_dir.mkdir(parents=True, exist_ok=True)
-        rel_source = src_path.relative_to(base).as_posix()
+        rel_source = to_project_rel(src_path)
 
         # Auto-detect native video width/height/fps so video aspect ratio locks automatically
         meta = get_media_meta_service(payload.source_path)
@@ -293,7 +292,7 @@ def _run_transcribe_job(job_id: str, payload: TranscribeRequest) -> None:
                 on_proc=lambda p: job_queue.set_proc(job_id, p),
                 is_cancelled=lambda: job_queue.is_cancelled(job_id),
             )
-            mov_rel = dest_mov.relative_to(base).as_posix()
+            mov_rel = to_project_rel(dest_mov)
             job_queue.update(job_id, percent=97.5, detail="Creating preview proxy...")
             generate_minimal_preview_mp4(dest_mov, preview_cache_path(mov_rel))
 
@@ -385,7 +384,7 @@ def _run_export_job(
                 on_proc=lambda p: job_queue.set_proc(job_id, p),
                 is_cancelled=lambda: job_queue.is_cancelled(job_id),
             )
-            mov_rel = dest_mov.relative_to(base).as_posix()
+            mov_rel = to_project_rel(dest_mov)
             job_queue.update(job_id, percent=97.0, detail=f"Creating preview proxy ({used_engine})...")
             generate_minimal_preview_mp4(dest_mov, preview_cache_path(mov_rel))
 
@@ -496,9 +495,8 @@ def start_export_service(payload: ExportSubtitlesRequest) -> dict:
 
 def load_draft_service(rel_path: str) -> dict:
     target, draft = load_draft_by_rel_path(rel_path)
-    base = get_projects_root()
     return {
-        "draft_path": target.relative_to(base).as_posix(),
+        "draft_path": to_project_rel(target),
         "draft": draft.model_dump(),
     }
 
