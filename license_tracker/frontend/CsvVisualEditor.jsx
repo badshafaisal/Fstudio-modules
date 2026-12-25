@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Copy, FileSpreadsheet, Save } from 'lucide-react'
 import { Badge, Button, EmptyState, Panel } from '@fstudio/sdk'
 import CsvVisualCard from './CsvVisualCard.jsx'
+import { normalizeWebUrl } from './licenseConstants.js'
 
 function toDraft(row) {
   return {
@@ -78,8 +79,12 @@ export default function CsvVisualEditor({
   const handleSaveRow = async (rowId) => {
     const d = drafts[rowId]
     if (!d) return
+    const normalized = {
+      ...d,
+      source_page_url: normalizeWebUrl(d.source_page_url),
+    }
     try {
-      await onSaveSingle(rowId, d)
+      await onSaveSingle(rowId, normalized)
       setDirtyIds((prev) => {
         const next = new Set(prev)
         next.delete(rowId)
@@ -93,22 +98,42 @@ export default function CsvVisualEditor({
   }
 
   const handleAutoFill = async (row) => {
-    const url = (drafts[row.id]?.source_page_url || '').trim()
-    if (!url) return
+    const rawUrl = (drafts[row.id]?.source_page_url || '').trim()
+    if (!rawUrl) return
+    const url = normalizeWebUrl(rawUrl)
     setResolvingId(row.id)
+    const patch = { ...(drafts[row.id] || toDraft(row)), source_page_url: url }
     try {
       const meta = await onResolveUrl(url)
-      const patch = { ...(drafts[row.id] || toDraft(row)) }
       if (meta.source_page_url) patch.source_page_url = meta.source_page_url
       if (meta.original_source) patch.original_source = meta.original_source
       if (meta.license_type) patch.license_type = meta.license_type
       if (meta.author) patch.author = meta.author
       if (meta.download_date && !patch.download_date) patch.download_date = meta.download_date
       setDrafts((prev) => ({ ...prev, [row.id]: patch }))
-      setDirtyIds((prev) => new Set(prev).add(row.id))
-      onNotify?.(meta.warning || 'Auto-filled fields — click Save All to update CSV', meta.warning ? 'warning' : 'success')
+      // Auto-save immediately so pasted website URLs & resolved metadata persist to DB & CSV right away
+      await onSaveSingle(row.id, patch)
+      setDirtyIds((prev) => {
+        const next = new Set(prev)
+        next.delete(row.id)
+        return next
+      })
+      if (showRawCsv) setRawCsvText(await onFetchCsvPreview())
+      onNotify?.(meta.warning || 'Saved URL & auto-filled metadata to CSV ✓', meta.warning ? 'info' : 'success')
     } catch (err) {
-      onNotify?.(err.message, 'error')
+      // Even if metadata inspection fails, still save the user's pasted website link cleanly
+      try {
+        setDrafts((prev) => ({ ...prev, [row.id]: patch }))
+        await onSaveSingle(row.id, patch)
+        setDirtyIds((prev) => {
+          const next = new Set(prev)
+          next.delete(row.id)
+          return next
+        })
+        onNotify?.(`Saved website URL (auto-fill unavailable: ${err.message})`, 'warning')
+      } catch (saveErr) {
+        onNotify?.(saveErr.message, 'error')
+      }
     } finally {
       setResolvingId('')
     }

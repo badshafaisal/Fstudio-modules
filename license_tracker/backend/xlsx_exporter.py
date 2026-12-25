@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 import zipfile
+from backend.app.core.path_guard import resolve_safe_path
 from .repository import CSV_HEADERS, build_csv_bytes, project_proof_dir
 
 
@@ -280,8 +281,11 @@ def build_copyright_package_zip(
                 rel = str(row.get("rel_path") or "").strip()
                 if not rel or rel in added_imgs:
                     continue
-                img_path = (projects_root / rel).resolve()
-                if projects_root in img_path.parents and img_path.is_file():
+                try:
+                    img_path = resolve_safe_path(rel, allow_root=False)
+                except Exception:
+                    continue
+                if img_path.is_file():
                     zf.write(img_path, arcname=f"images/{img_path.name}")
                     added_imgs.add(rel)
 

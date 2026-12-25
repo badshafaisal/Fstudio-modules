@@ -3,7 +3,7 @@ from pathlib import Path
 import re
 from typing import Any
 from fastapi import HTTPException
-from backend.app.core.path_guard import resolve_safe_path, to_project_rel
+from backend.app.core.path_guard import resolve_safe_path, safe_write_text, to_project_rel
 from .preset_defaults import EMOJI_KEYWORDS
 from .schemas import (
     PacingConfig,
@@ -78,15 +78,21 @@ def group_words_into_segments(
     max_pause_gap: float = 0.65,
 ) -> list[SubtitleSegment]:
     """
-    Convert word-timestamped Whisper segments into readable v3 cues honoring
-    pacing.display_mode, max_words_per_line, max_lines, and strip_punctuation.
+    Convert word-timestamped Whisper segments into readable v3 cues.
+    - Standard Mode (max_words_per_cue <= 10): strictly honors 1..10 words/cue (NEVER overridden by paragraph defaults!).
+    - Full-Screen Paragraph Mode (max_words_per_cue >= 16): groups full multi-sentence paragraphs.
     """
     cfg = pacing or PacingConfig()
-    if cfg.display_mode == "word_by_word":
+    req_words = int(max_words_per_cue or 0)
+    is_paragraph = req_words >= 16
+    if req_words == 1 or (not is_paragraph and cfg.display_mode == "word_by_word"):
         word_cap = 1
+    elif is_paragraph:
+        word_cap = max(16, min(100, req_words))
+        max_cue_duration = max(max_cue_duration, 24.0)
+        max_pause_gap = max(max_pause_gap, 1.45)
     else:
-        pacing_cap = max(1, cfg.max_words_per_line * cfg.max_lines)
-        word_cap = max(1, min(int(max_words_per_cue or pacing_cap), pacing_cap))
+        word_cap = max(1, min(12, req_words if req_words > 0 else max(1, cfg.max_words_per_line * cfg.max_lines)))
 
     cues: list[SubtitleSegment] = []
     cue_idx = 0
@@ -112,6 +118,7 @@ def group_words_into_segments(
             )
         )
 
+    buf: list[SubtitleWord] = []
     for raw in raw_segments:
         raw_words = raw.get("words") or []
         if not raw_words:
@@ -131,7 +138,10 @@ def group_words_into_segments(
                 for i, tok in enumerate(tokens)
             ]
 
-        buf: list[SubtitleWord] = []
+        if not is_paragraph and buf:
+            _emit_cue(buf)
+            buf = []
+
         for w in raw_words:
             raw_tok = str(w.get("word") or w.get("text") or "").strip()
             if not raw_tok:
@@ -151,13 +161,82 @@ def group_words_into_segments(
                     _emit_cue(buf)
                     buf = []
             buf.append(item)
-            if ends_sentence or len(buf) >= word_cap:
+            if is_paragraph:
+                if (ends_sentence and len(buf) >= max(10, int(word_cap * 0.72))) or len(buf) >= word_cap:
+                    _emit_cue(buf)
+                    buf = []
+            elif ends_sentence or len(buf) >= word_cap:
                 _emit_cue(buf)
                 buf = []
-        if buf:
+        if not is_paragraph and buf:
             _emit_cue(buf)
+            buf = []
+
+    if buf:
+        _emit_cue(buf)
 
     return cues
+
+
+def regroup_segments_as_paragraphs(
+    segments: list[SubtitleSegment],
+    max_words: int = 36,
+    max_pause_gap: float = 1.4,
+    max_duration: float = 22.0,
+) -> list[SubtitleSegment]:
+    """Merge short subtitle cues into full-paragraph cues while preserving every word's exact timestamps & markers."""
+    word_cap = max(10, min(100, int(max_words or 36)))
+    result: list[SubtitleSegment] = []
+    buf_words: list[SubtitleWord] = []
+    idx_counter = 0
+
+    def _flush() -> None:
+        nonlocal idx_counter, buf_words
+        if not buf_words:
+            return
+        idx_counter += 1
+        result.append(
+            SubtitleSegment(
+                id=f"seg_{idx_counter:04d}",
+                start=round(buf_words[0].start, 3),
+                end=round(max(buf_words[-1].end, buf_words[0].start + 0.12), 3),
+                text=" ".join(w.text for w in buf_words),
+                words=list(buf_words),
+                enabled=True,
+                role="subtitle",
+            )
+        )
+        buf_words = []
+
+    for seg in segments:
+        if seg.role in {"hook", "title_card"}:
+            _flush()
+            result.append(seg.model_copy(deep=True))
+            continue
+        seg_words = list(seg.words or [])
+        if not seg_words and (seg.text or "").strip():
+            toks = seg.text.strip().split()
+            step = max(0.08, float(seg.end) - float(seg.start)) / len(toks)
+            seg_words = [
+                SubtitleWord(
+                    text=tk,
+                    start=round(float(seg.start) + i * step, 3),
+                    end=round(float(seg.start) + (i + 1) * step, 3),
+                )
+                for i, tk in enumerate(toks)
+            ]
+        for w in seg_words:
+            if buf_words:
+                gap = float(w.start) - float(buf_words[-1].end)
+                elapsed = float(w.end) - float(buf_words[0].start)
+                if len(buf_words) >= word_cap or gap >= max_pause_gap or elapsed >= max_duration:
+                    _flush()
+            buf_words.append(w.model_copy(deep=True))
+            ends_sent = w.text.rstrip("\"'”’)]").endswith((".", "!", "?", "।"))
+            if (ends_sent and len(buf_words) >= max(10, int(word_cap * 0.72))) or len(buf_words) >= word_cap:
+                _flush()
+    _flush()
+    return result
 
 
 def resolve_effective_cue_style(
@@ -284,14 +363,11 @@ def build_draft(
 
 
 def save_draft_file(draft: SubtitleDraft, dest_path: Path) -> str:
-    """Atomically write v3 .subdraft.json inside projects root and return its relative POSIX path."""
-    dest_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest_path.with_suffix(dest_path.suffix + ".tmp")
-    tmp.write_text(
+    """Safely write v3 .subdraft.json (atomic on local, direct on rclone/FUSE) and return relative POSIX path."""
+    safe_write_text(
+        dest_path,
         json.dumps(draft.model_dump(), ensure_ascii=False, indent=2),
-        encoding="utf-8",
     )
-    tmp.replace(dest_path)
     return to_project_rel(dest_path)
 
 

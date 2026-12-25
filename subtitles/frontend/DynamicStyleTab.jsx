@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
-import { Plus, Upload, X } from 'lucide-react'
-import { Button, Input, Select } from '@fstudio/sdk'
+import { Play, Plus, Upload, X } from 'lucide-react'
+import { Button, IconButton, Input, Select } from '@fstudio/sdk'
+import { auditionSfxPattern } from './sfxPreview.js'
 import { isEmptyValue } from './subtitleUtils.js'
 
 const HEX6_RE = /^#[0-9a-fA-F]{6}$/
@@ -139,8 +140,10 @@ function matchesShowWhen(sectionData, showWhen) {
 
 export default function DynamicStyleTab({
   tabSpec,
+  presetMode = 'standard',
   style,
   fonts,
+  sfxLibrary = null,
   onPatch,
   onUploadFont,
 }) {
@@ -166,9 +169,10 @@ export default function DynamicStyleTab({
     <div className="@container space-y-2.5">
       {tabSpec.sections.map((section) => {
         const secData = style?.[section.id] || {}
-        const visibleFields = (section.fields || []).filter((f) =>
-          matchesShowWhen(secData, f.show_when)
+        const visibleFields = (section.fields || []).filter(
+          (f) => (!f.modes || f.modes.includes(presetMode)) && matchesShowWhen(secData, f.show_when)
         )
+        if (!visibleFields.length) return null
 
         return (
           <div
@@ -201,25 +205,26 @@ export default function DynamicStyleTab({
 
             <div className="grid grid-cols-1 @[380px]:grid-cols-2 @[600px]:grid-cols-3 gap-2.5 items-end">
               {visibleFields.map((field) => {
+                const fKey = `${section.id}-${field.key}-${presetMode}`
                 const val = secData[field.key]
                 const setVal = (next) => onPatch(section.id, { [field.key]: next })
 
                 if (field.type === 'toggle') {
-                  return <ToggleControl key={field.key} field={field} value={val} onChange={setVal} />
+                  return <ToggleControl key={fKey} field={field} value={val} onChange={setVal} />
                 }
 
                 if (field.type === 'range') {
-                  return <RangeControl key={field.key} field={field} value={val} onChange={setVal} />
+                  return <RangeControl key={fKey} field={field} value={val} onChange={setVal} />
                 }
 
                 if (field.type === 'color') {
-                  return <ColorControl key={field.key} field={field} value={val} onChange={setVal} />
+                  return <ColorControl key={fKey} field={field} value={val} onChange={setVal} />
                 }
 
                 if (field.type === 'gradient') {
                   const stops = Array.isArray(val) ? val : []
                   return (
-                    <div key={field.key} className="col-span-full space-y-1.5">
+                    <div key={fKey} className="col-span-full space-y-1.5">
                       <div className="flex items-center justify-between gap-2 text-[10px] text-ink-2">
                         <span>
                           {field.label}{' '}
@@ -264,7 +269,7 @@ export default function DynamicStyleTab({
                 if (field.type === 'font') {
                   const curFont = isEmptyValue(val) ? '' : String(val)
                   return (
-                    <label key={field.key} className="space-y-0.5 text-[10px] text-ink-2 min-w-0">
+                    <label key={fKey} className="space-y-0.5 text-[10px] text-ink-2 min-w-0">
                       <span>{field.label}</span>
                       <Select
                         size="xs"
@@ -293,7 +298,7 @@ export default function DynamicStyleTab({
                   const refKey = !isEmptyValue(rw) && !isEmptyValue(rh) ? `${rw}x${rh}` : ''
                   const known = new Set(['1920x1080', '1080x1920', '1080x1080', '1080x1350'])
                   return (
-                    <label key={field.key} className="space-y-0.5 text-[10px] text-ink-2 min-w-0">
+                    <label key={fKey} className="space-y-0.5 text-[10px] text-ink-2 min-w-0">
                       <span>{field.label}</span>
                       <Select
                         size="xs"
@@ -319,11 +324,88 @@ export default function DynamicStyleTab({
                   )
                 }
 
+                if (field.type === 'sfx') {
+                  const curVal = isEmptyValue(val) ? 'mech_thock' : String(val)
+                  const builtinOpts = field.options || []
+                  const packOpts = sfxLibrary?.packs || []
+                  const fileOpts = sfxLibrary?.files || []
+                  const allKnown = new Set([
+                    ...builtinOpts.map((o) => o.value),
+                    ...packOpts.map((p) => p.preset_id),
+                    ...fileOpts.map((f) => f.id),
+                  ])
+                  return (
+                    <div key={fKey} className="space-y-0.5 text-[10px] text-ink-2 min-w-0">
+                      <span>{field.label}</span>
+                      <div className="flex items-center gap-1">
+                        <Select
+                          size="xs"
+                          value={curVal}
+                          onChange={(e) => {
+                            const nextId = e.target.value
+                            setVal(nextId)
+                            auditionSfxPattern(
+                              nextId,
+                              Number(secData.volume || 0.55),
+                              Number(secData.pitch_variance ?? 0.08),
+                              sfxLibrary
+                            )
+                          }}
+                          className="flex-1 min-w-0"
+                        >
+                          {curVal && !allKnown.has(curVal) && <option value={curVal}>{curVal}</option>}
+                          <optgroup label="Built-in Keyboard & Typewriter">
+                            {builtinOpts.map((o) => (
+                              <option key={o.value} value={o.value}>
+                                {o.label}
+                              </option>
+                            ))}
+                          </optgroup>
+                          {packOpts.length > 0 && (
+                            <optgroup label="Saved Sound Packs (Auto-Mix)">
+                              {packOpts.map((pk) => (
+                                <option key={pk.preset_id} value={pk.preset_id}>
+                                  🎛 {pk.name} ({pk.items.length})
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                          {fileOpts.length > 0 && (
+                            <optgroup label="Master Sound Effects (data/sound_effects)">
+                              {fileOpts.map((f) => (
+                                <option key={f.id} value={f.id}>
+                                  🎵 {f.label}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                        </Select>
+                        <IconButton
+                          variant="subtle"
+                          size="xs"
+                          className="text-accent shrink-0"
+                          title="Audition selected sound / pack"
+                          onClick={() =>
+                            auditionSfxPattern(
+                              curVal,
+                              Number(secData.volume || 0.55),
+                              Number(secData.pitch_variance ?? 0.08),
+                              sfxLibrary
+                            )
+                          }
+                        >
+                          <Play className="w-3 h-3 fill-current" />
+                        </IconButton>
+                      </div>
+                    </div>
+                  )
+                }
+
                 if (field.type === 'select') {
                   const curVal = isEmptyValue(val) ? '' : String(val)
                   const opts = field.options || []
                   return (
-                    <label key={field.key} className="space-y-0.5 text-[10px] text-ink-2 min-w-0" title={field.hint || ''}>
+                    <label key={fKey} className="space-y-0.5 text-[10px] text-ink-2 min-w-0" title={field.hint || ''}>
                       <span>{field.label}</span>
                       <Select
                         size="xs"
@@ -346,7 +428,7 @@ export default function DynamicStyleTab({
                 }
 
                 return (
-                  <label key={field.key} className="space-y-0.5 text-[10px] text-ink-2 min-w-0">
+                  <label key={fKey} className="space-y-0.5 text-[10px] text-ink-2 min-w-0">
                     <span>{field.label}</span>
                     <Input
                       size="xs"

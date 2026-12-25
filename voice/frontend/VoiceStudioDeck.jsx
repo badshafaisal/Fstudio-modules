@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  AlertCircle,
   AudioLines,
   Box,
-  CheckCircle2,
   Cpu,
   Download,
   FileAudio,
@@ -11,8 +9,6 @@ import {
   KeyRound,
   Loader2,
   Mic,
-  Pause,
-  Play,
   RefreshCw,
   ShieldAlert,
   Sparkles,
@@ -35,6 +31,10 @@ import {
   Select,
   Textarea,
 } from '@fstudio/sdk'
+import VoiceQueuePanel from './VoiceQueuePanel.jsx'
+import VoiceProfileBar from './VoiceProfileBar.jsx'
+import VoiceProfileJsonModal from './VoiceProfileJsonModal.jsx'
+import { VOICE_BODY_OPTIONS } from './voiceProfileSchema.js'
 
 const VOICE_PRESETS = [
   {
@@ -111,106 +111,12 @@ function formatGb(mb) {
   return `${Math.round(mb)} MB`
 }
 
-function formatClock(sec) {
-  if (!Number.isFinite(sec) || sec < 0) return '0:00'
-  const mins = Math.floor(sec / 60)
-  const secs = Math.floor(sec % 60)
-  return `${mins}:${String(secs).padStart(2, '0')}`
-}
-
 function estimateSpeechDuration(text, speed = 0.95) {
   const cleaned = text.replace(/\[\s*pause\s+[\d.]+\s*(?:ms|s)?\s*\]/gi, ' ').trim()
   const words = cleaned ? cleaned.split(/\s+/).length : 0
   if (!words) return ''
   const sec = Math.max(1, Math.round(((words / 140) * 60) / Math.max(0.5, speed)))
   return sec < 60 ? `~${sec}s` : `~${Math.floor(sec / 60)}m ${sec % 60}s`
-}
-
-function VoiceQueueAudioPlayer({ job, activePlayJobId, onPlayStart }) {
-  const audioRef = useRef(null)
-  const [playing, setPlaying] = useState(false)
-  const [currentTime, setCurrentTime] = useState(0)
-  const [duration, setDuration] = useState(Number(job.duration || 0))
-
-  useEffect(() => {
-    const a = audioRef.current
-    if (a && !a.paused && activePlayJobId && activePlayJobId !== job.job_id) {
-      a.pause()
-    }
-  }, [activePlayJobId, job.job_id])
-
-  const togglePlay = () => {
-    const a = audioRef.current
-    if (!a) return
-    if (a.paused) {
-      onPlayStart(job.job_id)
-      a.play().catch(() => {})
-    } else {
-      a.pause()
-    }
-  }
-
-  const handleScrub = (e) => {
-    const a = audioRef.current
-    const val = parseFloat(e.target.value)
-    setCurrentTime(val)
-    if (a && Number.isFinite(val)) {
-      a.currentTime = val
-    }
-  }
-
-  if (!job.output_file) return null
-
-  return (
-    <div className="flex items-center gap-2 pt-0.5">
-      <IconButton
-        variant={playing ? 'primary' : 'secondary'}
-        size="xs"
-        onClick={togglePlay}
-        title={playing ? 'Pause preview' : 'Play generated voice'}
-      >
-        {playing ? (
-          <Pause className="w-3 h-3 fill-current" />
-        ) : (
-          <Play className="w-3 h-3 fill-current" />
-        )}
-      </IconButton>
-
-      <input
-        type="range"
-        min="0"
-        max={duration > 0 ? duration : 1}
-        step="0.05"
-        value={Math.min(currentTime, duration > 0 ? duration : 1)}
-        onChange={handleScrub}
-        className="flex-1 min-w-0 h-1 studio-range"
-        aria-label="Audio scrubber"
-      />
-
-      <span className="text-[10px] font-mono text-ink-muted shrink-0">
-        {formatClock(currentTime)} / {formatClock(duration)}
-      </span>
-
-      <audio
-        ref={audioRef}
-        src={rawFileUrl(job.output_file)}
-        preload="none"
-        onLoadedMetadata={(e) => {
-          if (Number.isFinite(e.currentTarget.duration)) {
-            setDuration(e.currentTarget.duration)
-          }
-        }}
-        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-        onPlay={() => setPlaying(true)}
-        onPause={() => setPlaying(false)}
-        onEnded={() => {
-          setPlaying(false)
-          setCurrentTime(0)
-        }}
-        className="hidden"
-      />
-    </div>
-  )
 }
 
 export default function VoiceStudioDeck({
@@ -249,6 +155,13 @@ export default function VoiceStudioDeck({
   const [repetitionPenalty, setRepetitionPenalty] = useState(1.20)
   const [pauseMs, setPauseMs] = useState(450)
   const [speed, setSpeed] = useState(0.95)
+  const [pitchSemitones, setPitchSemitones] = useState(0.0)
+  const [voiceBody, setVoiceBody] = useState('natural')
+
+  // Global Master Voice Profiles & JSON Studio
+  const [activeProfileId, setActiveProfileId] = useState('')
+  const [savingProfile, setSavingProfile] = useState(false)
+  const [jsonModalOpen, setJsonModalOpen] = useState(false)
 
   // Reference clip + live ffprobe duration state
   const [refClip, setRefClip] = useState(null)
@@ -263,6 +176,9 @@ export default function VoiceStudioDeck({
   const [filename, setFilename] = useState('')
   const [outputFormat, setOutputFormat] = useState('wav')
   const [submitting, setSubmitting] = useState(false)
+  const [finalizingId, setFinalizingId] = useState('')
+  const [discardingId, setDiscardingId] = useState('')
+  const [remasteringId, setRemasteringId] = useState('')
 
   const allFiles = useMemo(() => collectAllFiles(currentProject), [currentProject])
   const projectScripts = useMemo(() => allFiles.filter((f) => f.kind === 'text'), [allFiles])
@@ -273,10 +189,12 @@ export default function VoiceStudioDeck({
   const audioFolders = useMemo(() => collectAudioFolders(currentProject), [currentProject])
 
   useEffect(() => {
-    if (audioFolders.length > 0 && !targetFolder) {
-      setTargetFolder(audioFolders[0].path)
-    }
-  }, [audioFolders, targetFolder])
+    const projPath = currentProject?.path || ''
+    if (!projPath || audioFolders.length === 0) return
+    setTargetFolder((prev) =>
+      prev && (prev === projPath || prev.startsWith(`${projPath}/`)) ? prev : audioFolders[0].path
+    )
+  }, [audioFolders, currentProject?.path])
 
   useEffect(() => {
     if (droppedFile && (droppedFile.kind === 'audio' || droppedFile.kind === 'video')) {
@@ -336,8 +254,12 @@ export default function VoiceStudioDeck({
             if (j.status === 'completed' && !seenCompletedRef.current.has(j.job_id)) {
               seenCompletedRef.current.add(j.job_id)
               if (j.kind === 'generate') {
-                if (onRefreshProjects) onRefreshProjects()
-                if (onNotify) onNotify(`Voice saved: ${j.name || j.output_file}`, 'success')
+                if (j.is_draft && !j.saved) {
+                  if (onNotify) onNotify('Voice draft ready in cache — preview & click Finalize to save', 'info')
+                } else {
+                  if (onRefreshProjects) onRefreshProjects()
+                  if (onNotify) onNotify(`Voice saved: ${j.name || j.output_file}`, 'success')
+                }
               } else if (j.kind === 'install') {
                 if (onNotify) onNotify('Chatterbox Main (500M) GPU engine is ready!', 'success')
               }
@@ -472,11 +394,6 @@ export default function VoiceStudioDeck({
       if (!res.ok) throw new Error(`Failed to read script (${res.status})`)
       const content = await res.text()
       setText(content || '')
-      const baseName = String(scriptPath).split('/').pop() || ''
-      if (!filename && baseName) {
-        const stem = baseName.replace(/\.[^.]+$/, '')
-        setFilename(`${stem}_vo`)
-      }
     } catch (err) {
       setError(err.message)
     }
@@ -563,6 +480,8 @@ export default function VoiceStudioDeck({
           repetition_penalty: repetitionPenalty,
           pause_ms: pauseMs,
           speed,
+          pitch_semitones: pitchSemitones,
+          voice_body: voiceBody,
           device: deviceMode,
           model_id: selectedModel?.id || '',
         }),
@@ -574,6 +493,172 @@ export default function VoiceStudioDeck({
       setError(err.message)
     } finally {
       setSubmitting(false)
+    }
+  }
+
+  const masterProfiles = useMemo(() => status?.master_profiles || [], [status])
+  const activeProfile = useMemo(
+    () => masterProfiles.find((p) => p.id === activeProfileId) || null,
+    [masterProfiles, activeProfileId]
+  )
+
+  const currentVoiceSettings = useMemo(
+    () => ({
+      exaggeration,
+      cfg_weight: cfgWeight,
+      temperature,
+      repetition_penalty: repetitionPenalty,
+      pause_ms: pauseMs,
+      speed,
+      pitch_semitones: pitchSemitones,
+      voice_body: voiceBody,
+      output_format: outputFormat,
+    }),
+    [exaggeration, cfgWeight, temperature, repetitionPenalty, pauseMs, speed, pitchSemitones, voiceBody, outputFormat]
+  )
+
+  const applyProfileSettings = (p, notifyLabel = '') => {
+    if (!p) return
+    if (p.exaggeration !== undefined) setExaggeration(Number(p.exaggeration))
+    if (p.cfg_weight !== undefined) setCfgWeight(Number(p.cfg_weight))
+    if (p.temperature !== undefined) setTemperature(Number(p.temperature))
+    if (p.repetition_penalty !== undefined) setRepetitionPenalty(Number(p.repetition_penalty))
+    if (p.pause_ms !== undefined) setPauseMs(Math.round(Number(p.pause_ms)))
+    if (p.speed !== undefined) setSpeed(Number(p.speed))
+    if (p.pitch_semitones !== undefined) setPitchSemitones(Number(p.pitch_semitones))
+    if (p.voice_body) setVoiceBody(String(p.voice_body))
+    if (p.output_format === 'wav' || p.output_format === 'mp3') setOutputFormat(p.output_format)
+    if (notifyLabel && onNotify) onNotify(notifyLabel, 'success')
+  }
+
+  const handleSelectMasterProfile = (profileId) => {
+    setActiveProfileId(profileId)
+    if (!profileId) return
+    const found = masterProfiles.find((p) => p.id === profileId)
+    if (found) applyProfileSettings(found, `Loaded Master Profile: ${found.name}`)
+  }
+
+  const persistMasterProfile = async (payloadObj, targetId = '') => {
+    setSavingProfile(true)
+    setError('')
+    try {
+      const url = targetId
+        ? `${API_URL}/api/voice/profiles/${encodeURIComponent(targetId)}`
+        : `${API_URL}/api/voice/profiles`
+      const res = await fetch(url, {
+        method: targetId ? 'PUT' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...currentVoiceSettings,
+          ...payloadObj,
+          model_id: selectedModel?.id || '',
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.detail || 'Could not save Master Voice Profile')
+      if (data.profile?.id) setActiveProfileId(data.profile.id)
+      await loadStatusAndJobs()
+      if (onNotify) {
+        onNotify(
+          targetId
+            ? `Updated Master Profile: ${data.profile?.name}`
+            : `Saved Master Profile: ${data.profile?.name}`,
+          'success'
+        )
+      }
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setSavingProfile(false)
+    }
+  }
+
+  const handleDeleteMasterProfile = async (prof) => {
+    if (!prof?.id) return
+    if (!window.confirm(`Delete Master Voice Profile "${prof.name}"?`)) return
+    setError('')
+    try {
+      const res = await fetch(`${API_URL}/api/voice/profiles/${encodeURIComponent(prof.id)}`, {
+        method: 'DELETE',
+      })
+      if (!res.ok) throw new Error('Could not delete profile')
+      if (activeProfileId === prof.id) setActiveProfileId('')
+      await loadStatusAndJobs()
+      if (onNotify) onNotify(`Deleted profile: ${prof.name}`, 'info')
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
+  const handleRemasterDraft = async (job) => {
+    setRemasteringId(job.job_id)
+    setError('')
+    try {
+      const res = await fetch(`${API_URL}/api/voice/jobs/${encodeURIComponent(job.job_id)}/remaster`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          speed,
+          pitch_semitones: pitchSemitones,
+          voice_body: voiceBody,
+          output_format: outputFormat,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.detail || 'Could not re-tone draft')
+      await loadStatusAndJobs()
+      if (onNotify) {
+        onNotify(
+          `Re-toned draft (${pitchSemitones >= 0 ? '+' : ''}${pitchSemitones.toFixed(1)}st · ${voiceBody})`,
+          'success'
+        )
+      }
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setRemasteringId('')
+    }
+  }
+
+  const handleFinalizeDraft = async (job, customFilename, destFolder) => {
+    setFinalizingId(job.job_id)
+    setError('')
+    try {
+      const res = await fetch(`${API_URL}/api/voice/jobs/${encodeURIComponent(job.job_id)}/finalize`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          target_folder: destFolder || targetFolder || job.target_folder || '',
+          filename: (customFilename || '').trim(),
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.detail || 'Could not finalize voice draft')
+      await loadStatusAndJobs()
+      if (onRefreshProjects) onRefreshProjects()
+      if (onNotify) onNotify(`Finalized & saved: ${data.name || data.output_file}`, 'success')
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setFinalizingId('')
+    }
+  }
+
+  const handleDiscardDraft = async (job) => {
+    setDiscardingId(job.job_id)
+    setError('')
+    try {
+      const res = await fetch(`${API_URL}/api/voice/jobs/${encodeURIComponent(job.job_id)}/draft`, {
+        method: 'DELETE',
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.detail || 'Could not discard voice draft')
+      await loadStatusAndJobs()
+      if (onNotify) onNotify('Draft discarded from cache', 'info')
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setDiscardingId('')
     }
   }
 
@@ -1062,8 +1147,24 @@ export default function VoiceStudioDeck({
             </div>
           </div>
 
-          {/* Right 5 cols: Delivery Presets + 4 Native Sliders + Output + Queue */}
+          {/* Right 5 cols: Master Profiles + Delivery Presets + Sliders + Voice Shape + Output + Queue */}
           <div className="lg:col-span-5 flex flex-col gap-2 min-h-0 lg:border-l lg:border-line-subtle lg:pl-3">
+            {/* Global Master Voice Profiles + AI JSON Studio */}
+            <VoiceProfileBar
+              profiles={masterProfiles}
+              activeProfileId={activeProfileId}
+              onSelectProfile={handleSelectMasterProfile}
+              onCreateProfile={(name, description) =>
+                persistMasterProfile({ name, description })
+              }
+              onUpdateProfile={(id, name, description) =>
+                persistMasterProfile({ name, description }, id)
+              }
+              onDeleteProfile={handleDeleteMasterProfile}
+              onOpenJson={() => setJsonModalOpen(true)}
+              savingProfile={savingProfile}
+            />
+
             {/* Delivery Presets */}
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] text-ink-muted shrink-0">Delivery</span>
@@ -1153,6 +1254,52 @@ export default function VoiceStudioDeck({
               </label>
             </div>
 
+            {/* Voice Shape Strip: Pitch (Deep <-> Light) + Voice Body EQ (No Cloning Needed!) */}
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center rounded-[var(--radius-xs)] border border-line-subtle bg-input px-2.5 py-2 text-[10px] text-ink-2">
+              <label
+                className="sm:col-span-7 space-y-1"
+                title="Shift pitch without changing speed (-1.5 = deeper/thicker voice, +1.5 = lighter/thinner voice, double-click value to reset)"
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span>Voice Pitch (Deep ↔ Light)</span>
+                  <button
+                    type="button"
+                    onClick={() => setPitchSemitones(0.0)}
+                    title="Click to reset pitch to 0.0st"
+                    className="font-mono text-ink hover:text-accent cursor-pointer"
+                  >
+                    {pitchSemitones > 0 ? `+${pitchSemitones.toFixed(2)}` : pitchSemitones.toFixed(2)}st
+                  </button>
+                </div>
+                <input
+                  type="range"
+                  min="-4.0"
+                  max="4.0"
+                  step="0.25"
+                  value={pitchSemitones}
+                  onChange={(e) => setPitchSemitones(parseFloat(e.target.value))}
+                  className="w-full studio-range"
+                />
+              </label>
+
+              <div className="sm:col-span-5 space-y-1">
+                <span className="block">Voice Body</span>
+                <Select
+                  size="xs"
+                  fullWidth
+                  value={voiceBody}
+                  onChange={(e) => setVoiceBody(e.target.value)}
+                  title="Subtle formant & EQ voice shaping (Deep/Warm/Natural/Light/Crisp)"
+                >
+                  {VOICE_BODY_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            </div>
+
             {/* Destination + Filename + Format + Generate Button */}
             <div className="flex flex-wrap items-center gap-1.5">
               <Select
@@ -1172,8 +1319,9 @@ export default function VoiceStudioDeck({
                 size="xs"
                 value={filename}
                 onChange={(e) => setFilename(e.target.value)}
-                placeholder="voiceover_01"
-                className="w-28"
+                placeholder="Auto (1st 3 lines)"
+                title="Leave empty to auto-name from the first 3 lines of your script"
+                className="w-32"
               />
 
               <Select
@@ -1193,107 +1341,32 @@ export default function VoiceStudioDeck({
                 icon={FileAudio}
                 loading={submitting}
                 disabled={submitting || !text.trim() || refTooShort || probingRef}
+                title="Generates into cache first — listen and click Finalize to move into your project folder"
                 className="w-full sm:w-auto sm:ml-auto"
               >
-                Generate
+                Generate Draft
               </Button>
             </div>
 
-            {/* Live Voice Queue with Inline Play/Pause + Audio Scrubber */}
-            {generateJobs.length > 0 && (
-              <div className="flex-1 min-h-0 flex flex-col gap-1 pt-1 border-t border-line-subtle">
-                <div className="shrink-0 flex items-center justify-between text-[10px] text-ink-muted">
-                  <span>Voice Queue ({generateJobs.length})</span>
-                  {generateJobs.some((j) =>
-                    ['completed', 'error', 'cancelled'].includes(j.status)
-                  ) && (
-                    <button
-                      type="button"
-                      onClick={handleClearFinished}
-                      className="hover:text-ink cursor-pointer transition-colors"
-                    >
-                      Clear
-                    </button>
-                  )}
-                </div>
+            <p className="text-[10px] text-ink-muted">
+              Generates as a <strong className="text-ink">Draft in cache</strong> first — preview below &amp; click <strong className="text-ink">Save to Project</strong> when ready.
+            </p>
 
-                <div className="space-y-1.5 flex-1 min-h-[84px] studio-scroll pr-0.5">
-                  {generateJobs.map((job) => {
-                    const running = [
-                      'queued',
-                      'downloading',
-                      'loading',
-                      'conditioning',
-                      'generating',
-                      'mastering',
-                      'converting',
-                    ].includes(job.status)
-                    return (
-                      <div
-                        key={job.job_id}
-                        className="rounded-[var(--radius-xs)] border border-line-subtle bg-input px-2.5 py-1.5 space-y-1"
-                      >
-                        <div className="flex items-center justify-between gap-1.5 text-[11px]">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            {job.status === 'completed' ? (
-                              <CheckCircle2 className="w-3 h-3 text-accent shrink-0" />
-                            ) : job.status === 'error' ? (
-                              <AlertCircle className="w-3 h-3 text-danger shrink-0" />
-                            ) : running ? (
-                              <Loader2 className="w-3 h-3 text-info animate-spin shrink-0" />
-                            ) : (
-                              <XCircle className="w-3 h-3 text-ink-muted shrink-0" />
-                            )}
-                            <span className="text-ink font-medium truncate">
-                              {job.name || job.title}
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            {running && (
-                              <span className="text-[10px] font-mono text-info">
-                                {Math.round(Number(job.percent || 0))}%
-                              </span>
-                            )}
-                            {running && (
-                              <button
-                                type="button"
-                                onClick={() => handleCancelJob(job.job_id)}
-                                className="text-ink-muted hover:text-danger cursor-pointer"
-                                title="Cancel"
-                              >
-                                <XCircle className="w-3 h-3" />
-                              </button>
-                            )}
-                          </div>
-                        </div>
-
-                        {job.detail && (
-                          <p className="text-[10px] text-ink-2 truncate" title={job.detail}>
-                            {job.detail}
-                          </p>
-                        )}
-
-                        {running && <ProgressBar value={job.percent} tone="info" height="h-1" />}
-
-                        {job.status === 'completed' && job.output_file && (
-                          <VoiceQueueAudioPlayer
-                            job={job}
-                            activePlayJobId={activePlayJobId}
-                            onPlayStart={setActivePlayJobId}
-                          />
-                        )}
-
-                        {job.error && (
-                          <p className="text-[10px] text-danger break-words" title={job.error}>
-                            {job.error}
-                          </p>
-                        )}
-                      </div>
-                    )
-                  })}
-                </div>
-              </div>
-            )}
+            {/* Live Voice Queue with Draft Cache Preview, 1s Re-Tone, Finalize & Discard */}
+            <VoiceQueuePanel
+              jobs={generateJobs}
+              activeTargetFolder={targetFolder}
+              activePlayJobId={activePlayJobId}
+              onPlayStart={setActivePlayJobId}
+              finalizingId={finalizingId}
+              discardingId={discardingId}
+              remasteringId={remasteringId}
+              onRemasterDraft={handleRemasterDraft}
+              onFinalizeDraft={handleFinalizeDraft}
+              onDiscardDraft={handleDiscardDraft}
+              onCancelJob={handleCancelJob}
+              onClearFinished={handleClearFinished}
+            />
           </div>
         </form>
         </>
@@ -1304,6 +1377,18 @@ export default function VoiceStudioDeck({
           {error}
         </Alert>
       )}
+
+      <VoiceProfileJsonModal
+        open={jsonModalOpen}
+        currentSettings={currentVoiceSettings}
+        activeProfile={activeProfile}
+        onClose={() => setJsonModalOpen(false)}
+        onApplySettings={(prof) =>
+          applyProfileSettings(prof, `Applied JSON preset: ${prof.name}`)
+        }
+        onSaveAsProfile={(prof, targetId) => persistMasterProfile(prof, targetId)}
+        onNotify={onNotify}
+      />
     </ToolDeckShell>
   )
 }

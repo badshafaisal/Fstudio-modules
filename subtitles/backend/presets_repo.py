@@ -21,7 +21,7 @@ from .style_codec import (
     strip_internal_config_keys,
 )
 
-_V3_SEED_KEY = "seed.subtitle_presets_v3"
+_V3_SEED_KEY = "seed.subtitle_presets_v3_2"
 MAX_REVISIONS_PER_PRESET = 15
 
 

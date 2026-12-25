@@ -1,14 +1,11 @@
 """Safe filesystem, hashing, upload, and media-scan helpers for License Tracker."""
 import hashlib
-import os
 from pathlib import Path
 import re
-import shutil
 from urllib.parse import unquote, urlparse
-import uuid
 from fastapi import HTTPException, UploadFile
 import requests
-from backend.app.core.path_guard import to_project_rel
+from backend.app.core.path_guard import safe_write_bytes, to_project_rel
 from backend.app.shared.file_helpers import IMAGE_EXTS, VIDEO_EXTS
 from .metadata_fetcher import USER_AGENT, WIKIMEDIA_USER_AGENT, validate_public_http_url
 from .repository import ASSETS_SUBDIR, LICENSED_SUBDIR
@@ -24,6 +21,10 @@ MIME_TO_EXT = {
     "image/avif": ".avif",
     "image/svg+xml": ".svg",
 }
+
+
+def bytes_sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
 
 
 def file_sha256(path: Path) -> str:
@@ -67,27 +68,33 @@ def next_proof_path(proof_dir: Path, ext: str = ".png") -> Path:
         idx += 1
 
 
-def write_upload_atomic(upload: UploadFile, dest: Path) -> int:
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_name(f".{dest.name}.{uuid.uuid4().hex[:6]}.tmp")
+def read_upload_bytes(upload: UploadFile) -> bytes:
+    chunks: list[bytes] = []
     total = 0
-    try:
-        with tmp.open("wb") as f:
-            while True:
-                chunk = upload.file.read(262144)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > MAX_UPLOAD_BYTES:
-                    raise HTTPException(status_code=413, detail="Uploaded file exceeds 50 MB limit.")
-                f.write(chunk)
-        if total == 0:
-            raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-        os.replace(tmp, dest)
-        return total
-    finally:
-        if tmp.exists():
-            tmp.unlink(missing_ok=True)
+    while True:
+        chunk = upload.file.read(262144)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="Uploaded file exceeds 50 MB limit.")
+        chunks.append(chunk)
+    if total == 0:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    return b"".join(chunks)
+
+
+def write_upload_atomic(upload: UploadFile, dest: Path) -> int:
+    raw = read_upload_bytes(upload)
+    safe_write_bytes(dest, raw)
+    return len(raw)
+
+
+def write_upload_with_hash(upload: UploadFile, dest: Path) -> tuple[bytes, str]:
+    """Read uploaded file once into RAM, hash in memory, and write FUSE/rclone-safely to disk."""
+    raw = read_upload_bytes(upload)
+    safe_write_bytes(dest, raw)
+    return raw, bytes_sha256(raw)
 
 
 def scan_project_media_files(project_dir: Path, scope: str = "licensed_and_images") -> list[Path]:
@@ -117,25 +124,35 @@ def scan_project_media_files(project_dir: Path, scope: str = "licensed_and_image
     return results
 
 
-def copy_working_asset(project_dir: Path, base: Path, src_licensed: Path, sha: str) -> str:
-    """Place a working video-editing copy in 04_Images_and_Thumbnails/Assets/ unless exact copy already exists."""
+def copy_working_asset(
+    project_dir: Path,
+    base: Path,
+    src_licensed: Path,
+    sha: str,
+    raw_bytes: bytes | None = None,
+) -> str:
+    """Place a working video-editing copy in 04_Images_and_Thumbnails/Assets/ without FUSE re-reads or chmod."""
     assets_dir = (project_dir / ASSETS_SUBDIR).resolve()
     if project_dir not in assets_dir.parents:
         return ""
     assets_dir.mkdir(parents=True, exist_ok=True)
-    for existing in assets_dir.iterdir():
-        if existing.is_file() and existing.stat().st_size == src_licensed.stat().st_size:
-            if file_sha256(existing) == sha:
-                return to_project_rel(existing)
-    dest = unique_path(assets_dir, src_licensed.stem, src_licensed.suffix.lower())
-    tmp = dest.with_name(f".{dest.name}.{uuid.uuid4().hex[:6]}.tmp")
+
+    target_size = len(raw_bytes) if raw_bytes is not None else src_licensed.stat().st_size
     try:
-        shutil.copy2(src_licensed, tmp)
-        os.replace(tmp, dest)
-        return to_project_rel(dest)
-    finally:
-        if tmp.exists():
-            tmp.unlink(missing_ok=True)
+        for existing in assets_dir.iterdir():
+            try:
+                if existing.is_file() and existing.stat().st_size == target_size:
+                    if file_sha256(existing) == sha:
+                        return to_project_rel(existing)
+            except OSError:
+                continue
+    except OSError:
+        pass
+
+    dest = unique_path(assets_dir, src_licensed.stem, src_licensed.suffix.lower())
+    data = raw_bytes if raw_bytes is not None else src_licensed.read_bytes()
+    safe_write_bytes(dest, data)
+    return to_project_rel(dest)
 
 
 def download_remote_image(
@@ -143,8 +160,8 @@ def download_remote_image(
     lic_dir: Path,
     file_name: str = "",
     source_page_url: str = "",
-) -> Path:
-    """Download a remote image with browser/Referer headers and reject HTML responses."""
+) -> tuple[Path, bytes, str]:
+    """Download a remote image into RAM, hash in memory, and write FUSE/rclone-safely to disk."""
     raw_dl = image_download_url.strip()
     if raw_dl.startswith("//"):
         raw_dl = f"https:{raw_dl}"
@@ -169,26 +186,27 @@ def download_remote_image(
         raw_hint = file_name or Path(unquote(urlparse(dl_url).path)).name or "licensed_image.jpg"
         stem, ext = sanitize_filename(raw_hint, fallback_stem="licensed_image", fallback_ext=ext_guess)
         dest_img = unique_path(lic_dir, stem, ext)
-        tmp = dest_img.with_name(f".{dest_img.name}.{uuid.uuid4().hex[:6]}.tmp")
+        chunks: list[bytes] = []
         total = 0
-        try:
-            with tmp.open("wb") as f:
-                for chunk in resp.iter_content(chunk_size=262144):
-                    if not chunk:
-                        continue
-                    total += len(chunk)
-                    if total > MAX_UPLOAD_BYTES:
-                        raise HTTPException(status_code=413, detail="Remote image exceeds 50 MB limit.")
-                    f.write(chunk)
-            if total == 0:
-                raise HTTPException(status_code=400, detail="Downloaded image was empty.")
-            os.replace(tmp, dest_img)
-            return dest_img
-        finally:
-            if tmp.exists():
-                tmp.unlink(missing_ok=True)
+        for chunk in resp.iter_content(chunk_size=262144):
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > MAX_UPLOAD_BYTES:
+                raise HTTPException(status_code=413, detail="Remote image exceeds 50 MB limit.")
+            chunks.append(chunk)
+        if total == 0:
+            raise HTTPException(status_code=400, detail="Downloaded image was empty.")
+        raw = b"".join(chunks)
+        safe_write_bytes(dest_img, raw)
+        return dest_img, raw, bytes_sha256(raw)
     except HTTPException:
         raise
+    except OSError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Could not write image to storage folder ({exc}). Check Google Drive / rclone mount status.",
+        ) from exc
     except Exception as exc:
         raise HTTPException(
             status_code=400,

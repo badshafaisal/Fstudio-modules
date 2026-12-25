@@ -15,7 +15,7 @@ import re
 from typing import Any
 import uuid
 from backend.app.core.database import get_connection
-from backend.app.core.path_guard import get_projects_root, resolve_safe_path, to_project_rel
+from backend.app.core.path_guard import resolve_safe_path, safe_write_bytes, to_project_rel
 from .hooks import ensure_license_tables
 
 LICENSED_SUBDIR = "04_Images_and_Thumbnails/Licensed_Assets"
@@ -202,6 +202,11 @@ def upsert_row(record: dict[str, Any]) -> dict[str, Any]:
     lic_status = infer_license_status(lic_type, record.get("license_status"))
 
     src_url = str(record.get("source_page_url") or "").strip()
+    if src_url.startswith("//"):
+        src_url = f"https:{src_url}"
+    elif src_url and not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", src_url):
+        if re.match(r"^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(?::\d+)?(?:/|\?|#|$)", src_url):
+            src_url = f"https://{src_url}"
     wayback = str(record.get("wayback_url") or "").strip()
     if not wayback and src_url.startswith(("http://", "https://")):
         wayback = f"https://web.archive.org/save/{src_url}"
@@ -302,18 +307,11 @@ def build_csv_bytes(rows: list[dict[str, Any]]) -> bytes:
 
 
 def _atomic_write_bytes(target: Path, data: bytes) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex[:6]}.tmp")
-    try:
-        tmp.write_bytes(data)
-        os.replace(tmp, target)
-    finally:
-        if tmp.exists():
-            tmp.unlink(missing_ok=True)
+    safe_write_bytes(target, data)
 
 
 def sync_hard_backup(project_path: str) -> dict[str, Any]:
-    """Atomically replace live copyright_log.json and copyright_log.csv inside project folder."""
+    """Safely replace live copyright_log.json and copyright_log.csv inside project folder."""
     rows = list_project_rows(project_path)
     proof_dir = project_proof_dir(project_path, create=True)
     json_path = proof_dir / "copyright_log.json"
@@ -326,21 +324,24 @@ def sync_hard_backup(project_path: str) -> dict[str, Any]:
         "row_count": len(rows),
         "rows": rows,
     }
-    _atomic_write_bytes(json_path, (json.dumps(snapshot, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+    warnings: list[str] = []
+    try:
+        _atomic_write_bytes(json_path, (json.dumps(snapshot, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+    except OSError as exc:
+        warnings.append(f"Could not refresh copyright_log.json ({exc}). Data is safely saved in studio.db.")
 
-    csv_warning = ""
     try:
         _atomic_write_bytes(csv_path, build_csv_bytes(rows))
     except PermissionError:
-        csv_warning = "copyright_log.csv is locked by another app (e.g. Excel). Saved to DB & JSON — close Excel and click Sync."
+        warnings.append("copyright_log.csv is locked by another app (e.g. Excel). Saved to DB & JSON — close Excel and click Sync.")
     except OSError as exc:
-        csv_warning = f"Could not refresh copyright_log.csv: {exc}"
+        warnings.append(f"Could not refresh copyright_log.csv: {exc}")
 
     return {
         "json_path": to_project_rel(json_path),
         "csv_path": to_project_rel(csv_path),
         "row_count": len(rows),
-        "csv_warning": csv_warning,
+        "csv_warning": " ".join(warnings),
     }
 
 

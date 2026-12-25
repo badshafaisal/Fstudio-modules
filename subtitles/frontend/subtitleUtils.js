@@ -10,7 +10,16 @@ export const RATIO_PRESETS = [
 export const DEFAULT_STYLE_V3 = {
   preset_id: null,
   preset_name: 'Neon Cyberpunk Pop',
-  pacing: { display_mode: 'chunk', max_words_per_line: 3, max_lines: 2, strip_punctuation: true },
+  pacing: {
+    display_mode: 'chunk',
+    max_words_per_line: 3,
+    max_lines: 2,
+    word_reveal_mode: 'fade_in',
+    word_reveal_ms: 110,
+    paragraph_max_words: 36,
+    auto_fit_frame: false,
+    strip_punctuation: true,
+  },
   typography: {
     font_family: 'DejaVu Sans',
     fallback_font: 'Noto Sans',
@@ -23,6 +32,7 @@ export const DEFAULT_STYLE_V3 = {
     line_height: 1.15,
     word_spacing: 0.0,
     max_width_pct: 88,
+    text_align: 'auto',
     rotation: 0.0,
     fill_mode: 'solid',
     primary_color: '#FFFFFF',
@@ -78,6 +88,7 @@ export const DEFAULT_STYLE_V3 = {
     neumorph_intensity: 0.45,
   },
   decorations: { emoji_enabled: false, emoji_position: 'top', emoji_scale: 1.2, emoji_bounce: true },
+  sfx: { enabled: false, preset: 'mech_thock', trigger: 'per_word', hits_per_word: 1, chars_per_click: 2, volume: 0.55, pitch_variance: 0.08, custom_path: '' },
   layout: {
     reference_width: 1080,
     reference_height: 1920,

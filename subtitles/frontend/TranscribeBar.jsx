@@ -6,6 +6,8 @@ export const EXPORT_MODES = [
   { value: 'srt', label: 'SRT Only (.srt)' },
   { value: 'both', label: 'SRT + Transparent .mov' },
   { value: 'mov', label: 'Transparent .mov Only' },
+  { value: 'mp4_burned', label: 'Video + Subs (.mp4)' },
+  { value: 'sfx_only', label: 'Keyboard SFX Only (.wav)' },
 ]
 
 export const ALPHA_CODECS = [
@@ -22,6 +24,7 @@ export const RENDER_ENGINES = [
 ]
 
 export default function TranscribeBar({
+  studioMode = 'standard',
   dragActive,
   sourceFile,
   onClearSource,
@@ -124,7 +127,7 @@ export default function TranscribeBar({
           ))}
         </Select>
 
-        {exportMode !== 'srt' && (
+        {(exportMode === 'mov' || exportMode === 'both') && (
           <Select
             size="sm"
             value={alphaCodec}
@@ -211,16 +214,35 @@ export default function TranscribeBar({
           size="xs"
           value={String(maxWords)}
           onChange={(e) => setMaxWords(parseInt(e.target.value, 10))}
-          title="Maximum words per subtitle cue"
+          title={
+            studioMode === 'paragraph'
+              ? 'Maximum words per full-screen paragraph'
+              : 'Maximum words per subtitle cue (1–10 words)'
+          }
         >
-          <option value="2">2 words / cue (Fast Shorts)</option>
-          <option value="3">3 words / cue (Hormozi)</option>
-          <option value="4">4 words / cue (Balanced)</option>
-          <option value="6">6 words / cue (YouTube)</option>
-          <option value="10">10 words / cue (Documentary)</option>
+          {studioMode === 'paragraph' ? (
+            <>
+              <option value="20">20 words / paragraph (Short)</option>
+              <option value="30">30 words / paragraph (Medium)</option>
+              <option value="40">40 words / paragraph (Balanced)</option>
+              <option value="50">50 words / paragraph (Long)</option>
+              <option value="65">65 words / paragraph (Full Screen)</option>
+            </>
+          ) : (
+            <>
+              <option value="1">1 word / cue (Single Word)</option>
+              <option value="2">2 words / cue (Fast Shorts)</option>
+              <option value="3">3 words / cue (Hormozi)</option>
+              <option value="4">4 words / cue (Balanced)</option>
+              <option value="5">5 words / cue (Standard)</option>
+              <option value="6">6 words / cue (YouTube)</option>
+              <option value="8">8 words / cue (Wide)</option>
+              <option value="10">10 words / cue (Documentary)</option>
+            </>
+          )}
         </Select>
 
-        {exportMode !== 'srt' && (
+        {(exportMode === 'mov' || exportMode === 'both') && (
           <Select
             size="xs"
             value={renderEngine}

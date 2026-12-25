@@ -28,6 +28,7 @@ import {
   buildDisputeText,
   buildWaybackSaveUrl,
   isDirectImageLink,
+  normalizeWebUrl,
 } from './licenseConstants.js'
 
 export default function CsvVisualCard({
@@ -258,7 +259,7 @@ export default function CsvVisualCard({
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-start">
             <FormField
               label="Source Page URL"
-              hint="File Page, not bare .jpg"
+              hint="Any website URL · Enter to save"
               className="sm:col-span-7"
             >
               <Input
@@ -266,23 +267,29 @@ export default function CsvVisualCard({
                 mono
                 value={draft.source_page_url}
                 onChange={(e) => onSetField(row.id, 'source_page_url', e.target.value)}
-                placeholder="https://commons.wikimedia.org/wiki/File:... or webpage URL"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    onSaveRow(row.id)
+                  }
+                }}
+                placeholder="Paste ANY website URL (news, archive, blog, Wikimedia, LOC…)"
                 className={`flex-1 min-w-0 ${directWarn ? 'border-warning' : ''}`}
               />
               <IconButton
                 size="xs"
                 variant="secondary"
                 icon={Sparkles}
-                label="Auto-Fill metadata from URL"
+                label="Auto-Fill metadata & save URL"
                 disabled={!draft.source_page_url.trim() || resolving}
                 onClick={() => onAutoFill(row)}
               />
-              {draft.source_page_url.startsWith('http') && (
+              {normalizeWebUrl(draft.source_page_url).startsWith('http') && (
                 <IconButton
                   size="xs"
                   variant="subtle"
                   icon={ExternalLink}
-                  href={draft.source_page_url}
+                  href={normalizeWebUrl(draft.source_page_url)}
                   label="Open Source Page"
                 />
               )}

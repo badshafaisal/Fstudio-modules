@@ -1,8 +1,14 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { BookmarkPlus, Flame, Pause, Play, RotateCcw, Save, Scan, SlidersHorizontal, Sparkles } from 'lucide-react'
+import { AlignJustify, BookmarkPlus, Flame, Pause, Play, RotateCcw, Save, Scan, SlidersHorizontal, Sparkles, Type } from 'lucide-react'
 import { Alert, Badge, Button, IconButton, Input, Modal, Select } from '@fstudio/sdk'
 import DynamicStyleTab from './DynamicStyleTab.jsx'
 import JsonAiTab from './JsonAiTab.jsx'
+import {
+  buildModalSampleDraft,
+  isParagraphPreset,
+  SAMPLE_PARAGRAPH_TEXT,
+  SAMPLE_STANDARD_TEXT,
+} from './paragraphLayout.js'
 import SubtitleStageSurface, { STAGE_BACKGROUNDS } from './SubtitleStageSurface.jsx'
 import {
   buildEmptyPresetMeta,
@@ -15,59 +21,16 @@ import {
   stripInternalStyleKeys,
 } from './subtitleUtils.js'
 
-function buildSampleDraft(rawText, rawStyle, canvasW, canvasH, { demoEmphasis, demoEmoji }) {
-  const trimmed = String(rawText ?? '').trim()
-  if (!trimmed) {
-    return {
-      version: 3,
-      canvas_width: canvasW,
-      canvas_height: canvasH,
-      duration: 2.0,
-      render_ranges: [],
-      style: rawStyle,
-      segments: [],
-    }
-  }
-  const tokens = trimmed.split(/\s+/).filter(Boolean)
-  const totalDur = Math.max(2.0, tokens.length * 0.65)
-  const step = totalDur / tokens.length
-  const emphIdx = demoEmphasis && tokens.length >= 2 ? 1 : -1
-  return {
-    version: 3,
-    canvas_width: canvasW,
-    canvas_height: canvasH,
-    duration: totalDur,
-    render_ranges: [],
-    style: rawStyle,
-    segments: [
-      {
-        id: 'sample_preview',
-        start: 0.0,
-        end: totalDur,
-        text: tokens.join(' '),
-        enabled: true,
-        emoji: demoEmoji ? '🔥' : '',
-        words: tokens.map((tok, i) => ({
-          text: tok,
-          start: Number((i * step).toFixed(3)),
-          end: Number(((i + 1) * step).toFixed(3)),
-          highlight: false,
-          emphasis: i === emphIdx,
-          marker: false,
-        })),
-      },
-    ],
-  }
-}
-
 export default function StyleEditorModal({
   open,
+  studioMode = 'standard',
   initialTab = 'typography',
   isNewMode = false,
   baseStyle,
   activePreset,
   styleSchema,
   fonts,
+  sfxLibrary = null,
   canvasWidth = 0,
   canvasHeight = 0,
   onClose,
@@ -92,9 +55,10 @@ export default function StyleEditorModal({
   const startTsRef = useRef(performance.now())
 
   const [tab, setTab] = useState(initialTab)
+  const [presetMode, setPresetMode] = useState(studioMode)
   const [localStyle, setLocalStyle] = useState(() => buildEmptyStyleV3(styleSchema))
   const [meta, setMeta] = useState(buildEmptyPresetMeta)
-  const [sampleText, setSampleText] = useState('Sample subtitle text')
+  const [sampleText, setSampleText] = useState(SAMPLE_STANDARD_TEXT)
   const [demoEmphasis, setDemoEmphasis] = useState(false)
   const [demoEmoji, setDemoEmoji] = useState(false)
   const [stageBg, setStageBg] = useState('checker')
@@ -114,15 +78,33 @@ export default function StyleEditorModal({
     const firstTabId = schemaTabs[0]?.id || 'json'
     setTab(initialTab === 'new' ? firstTabId : initialTab || firstTabId)
 
+    let initMode = studioMode === 'paragraph' ? 'paragraph' : 'standard'
     if (isNewMode) {
-      setLocalStyle(buildEmptyStyleV3(styleSchema))
-      setMeta(buildEmptyPresetMeta())
-      setSampleText('Sample subtitle text')
+      const blank = buildEmptyStyleV3(styleSchema)
+      const blankMeta = buildEmptyPresetMeta()
+      if (initMode === 'paragraph') {
+        blankMeta.category = 'Full Paragraph'
+        blankMeta.role = 'subtitle'
+        blank.pacing = {
+          ...(blank.pacing || {}),
+          display_mode: 'paragraph_reveal',
+          auto_fit_frame: true,
+          max_lines: 12,
+          paragraph_max_words: 65,
+        }
+        blank.typography = { ...(blank.typography || {}), text_align: 'justify', max_width_pct: 92 }
+        blank.layout = { ...(blank.layout || {}), alignment: 5, pos_x: 0.5, pos_y: 0.5 }
+      }
+      setLocalStyle(blank)
+      setMeta(blankMeta)
       setDemoEmphasis(false)
       setDemoEmoji(false)
     } else {
       // Exact raw authored config (preserves '' / false / [] verbatim; zero default injection)
       const sourceCfg = baseStyle ? cloneRawStyle(baseStyle) : cloneRawStyle(activePreset?.config)
+      const detectedPara =
+        sourceCfg?.pacing?.display_mode === 'paragraph_reveal' || isParagraphPreset(activePreset)
+      initMode = detectedPara ? 'paragraph' : studioMode === 'paragraph' ? 'paragraph' : 'standard'
       setLocalStyle(sourceCfg)
       setMeta({
         name: activePreset?.name ?? baseStyle?.preset_name ?? '',
@@ -133,10 +115,20 @@ export default function StyleEditorModal({
       })
       setDemoEmoji(Boolean(sourceCfg?.decorations?.emoji_enabled))
     }
+    setPresetMode(initMode)
+    setSampleText(initMode === 'paragraph' ? SAMPLE_PARAGRAPH_TEXT : SAMPLE_STANDARD_TEXT)
 
     // Match active draft canvas ratio (or preset authored reference) for 1:1 studio parity
-    const rw = Number(canvasWidth || (!isNewMode && activePreset?.config?.layout?.reference_width) || 1080)
-    const rh = Number(canvasHeight || (!isNewMode && activePreset?.config?.layout?.reference_height) || 1920)
+    const rw = Number(
+      canvasWidth ||
+        (!isNewMode && activePreset?.config?.layout?.reference_width) ||
+        (initMode === 'paragraph' ? 1920 : 1080)
+    )
+    const rh = Number(
+      canvasHeight ||
+        (!isNewMode && activePreset?.config?.layout?.reference_height) ||
+        (initMode === 'paragraph' ? 1080 : 1920)
+    )
     const candidateKey = `${rw}x${rh}`
     setRatioKey(RATIO_PRESETS.some((r) => r.value === candidateKey) ? candidateKey : rw > rh ? '1920x1080' : '1080x1920')
 
@@ -144,7 +136,7 @@ export default function StyleEditorModal({
     setPreviewTime(0)
     setPlaying(true)
     setErr('')
-  }, [activePreset, baseStyle, canvasHeight, canvasWidth, initialTab, isNewMode, open, schemaTabs, styleSchema])
+  }, [activePreset, baseStyle, canvasHeight, canvasWidth, initialTab, isNewMode, open, schemaTabs, studioMode, styleSchema])
 
   const selectedRatio = useMemo(
     () => RATIO_PRESETS.find((r) => r.value === ratioKey) || RATIO_PRESETS[1],
@@ -157,7 +149,7 @@ export default function StyleEditorModal({
   const isSquare = aspect >= 0.85 && aspect <= 1.2
 
   const sampleDraft = useMemo(
-    () => buildSampleDraft(sampleText, localStyle, previewW, previewH, { demoEmphasis, demoEmoji }),
+    () => buildModalSampleDraft(sampleText, localStyle, previewW, previewH, { demoEmphasis, demoEmoji }),
     [demoEmoji, demoEmphasis, localStyle, previewH, previewW, sampleText]
   )
   const loopDur = Math.max(0.8, Number(sampleDraft.duration || 2.0))
@@ -235,11 +227,72 @@ export default function StyleEditorModal({
     tabRefs.current[nextId]?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }
 
+  const handleSwitchPresetMode = useCallback((nextMode) => {
+    setPresetMode(nextMode)
+    const wantPara = nextMode === 'paragraph'
+    setSampleText(wantPara ? SAMPLE_PARAGRAPH_TEXT : SAMPLE_STANDARD_TEXT)
+    setLocalStyle((prev) => {
+      const next = { ...(prev || {}) }
+      if (wantPara) {
+        next.pacing = {
+          ...(prev?.pacing || {}),
+          display_mode: 'paragraph_reveal',
+          auto_fit_frame: true,
+          max_lines: Number(prev?.pacing?.max_lines) >= 6 ? prev.pacing.max_lines : 12,
+          paragraph_max_words: Number(prev?.pacing?.paragraph_max_words) >= 20 ? prev.pacing.paragraph_max_words : 65,
+        }
+        next.typography = {
+          ...(prev?.typography || {}),
+          text_align: prev?.typography?.text_align && prev.typography.text_align !== 'auto' ? prev.typography.text_align : 'justify',
+          max_width_pct: Number(prev?.typography?.max_width_pct) || 92,
+        }
+        next.layout = { ...(prev?.layout || {}), alignment: 5, pos_x: 0.5, pos_y: 0.5 }
+      } else {
+        const curDisp = prev?.pacing?.display_mode
+        next.pacing = {
+          ...(prev?.pacing || {}),
+          display_mode: curDisp === 'paragraph_reveal' || !curDisp ? 'chunk' : curDisp,
+          auto_fit_frame: false,
+        }
+        if (prev?.typography?.text_align === 'justify' || prev?.typography?.text_align === 'justify_center') {
+          next.typography = { ...(prev?.typography || {}), text_align: 'auto' }
+        }
+        if (prev?.layout?.alignment === 5 && Number(prev?.layout?.pos_y) === 0.5) {
+          next.layout = { ...(prev?.layout || {}), alignment: 2, pos_x: 0.5, pos_y: 0.84 }
+        }
+      }
+      return next
+    })
+    setMeta((m) => {
+      const curCat = String(m.category || '').trim()
+      if (wantPara) {
+        return { ...m, category: curCat.toLowerCase().includes('paragraph') ? curCat : 'Full Paragraph' }
+      }
+      return { ...m, category: curCat.toLowerCase().includes('paragraph') ? '' : curCat }
+    })
+    startTsRef.current = performance.now()
+  }, [])
+
   const handleSave = async (asNew) => {
     if (!meta.name.trim()) {
       setErr('Preset name is required before saving to the database.')
       return
     }
+    const cleanCfg = stripInternalStyleKeys(localStyle)
+    const cleanPacing = { ...(cleanCfg.pacing || {}) }
+    let cleanCat = (meta.category ?? '').trim()
+    if (presetMode === 'paragraph') {
+      cleanPacing.display_mode = 'paragraph_reveal'
+      cleanCfg.pacing = cleanPacing
+      if (!cleanCat.toLowerCase().includes('paragraph')) cleanCat = 'Full Paragraph'
+    } else {
+      if (cleanPacing.display_mode === 'paragraph_reveal') {
+        cleanPacing.display_mode = 'chunk'
+        cleanCfg.pacing = cleanPacing
+      }
+      if (cleanCat.toLowerCase().includes('paragraph')) cleanCat = ''
+    }
+
     setSaving(true)
     setErr('')
     try {
@@ -247,12 +300,12 @@ export default function StyleEditorModal({
         {
           schema_version: PRESET_SCHEMA_VERSION,
           name: meta.name.trim(),
-          category: (meta.category ?? '').trim(),
+          category: cleanCat,
           role: (meta.role ?? '').trim(),
           tags: Array.isArray(meta.tags) ? meta.tags : [],
           description: (meta.description ?? '').trim(),
           replace_existing: false,
-          config: stripInternalStyleKeys(localStyle),
+          config: cleanCfg,
         },
         asNew ? null : activePreset?.id || null
       )
@@ -507,12 +560,19 @@ export default function StyleEditorModal({
                 <JsonAiTab
                   presetId={!isNewMode ? activePreset?.id || null : null}
                   revisionCount={!isNewMode ? activePreset?.revision_count || 0 : 0}
+                  presetMode={presetMode}
                   meta={meta}
                   style={localStyle}
                   styleSchema={styleSchema}
                   onReplaceAllFromJson={({ meta: m, style: st }) => {
                     setMeta(m)
                     setLocalStyle(st)
+                    if (st?.pacing?.display_mode === 'paragraph_reveal') {
+                      setPresetMode('paragraph')
+                      setSampleText(SAMPLE_PARAGRAPH_TEXT)
+                    } else if (st?.pacing?.display_mode && st.pacing.display_mode !== 'paragraph_reveal') {
+                      setPresetMode('standard')
+                    }
                   }}
                   onImportToDb={onImportPresetsJson}
                   onRestoreRevision={onRestoreRevision}
@@ -520,8 +580,10 @@ export default function StyleEditorModal({
               ) : (
                 <DynamicStyleTab
                   tabSpec={allTabs.find((t) => t.id === tab)?.spec}
+                  presetMode={presetMode}
                   style={localStyle}
                   fonts={fonts}
+                  sfxLibrary={sfxLibrary}
                   onPatch={patchSection}
                   onUploadFont={onUploadFont}
                 />
@@ -535,23 +597,55 @@ export default function StyleEditorModal({
           </div>
         </div>
 
-        {/* Footer: Preset Metadata + Save Actions */}
+        {/* Footer: Preset Mode (Standard vs Full-Screen Paragraph) + Metadata + Save Actions */}
         <div className="px-4 py-2.5 border-t border-line-subtle bg-surface flex flex-wrap items-center justify-between gap-2 shrink-0">
-          <div className="flex flex-wrap items-center gap-1.5 flex-1 min-w-[220px]">
+          <div className="flex flex-wrap items-center gap-1.5 flex-1 min-w-[260px]">
+            <div className="inline-flex items-center rounded-[var(--radius-xs)] border border-line bg-input p-0.5 text-[10px] shrink-0">
+              <button
+                type="button"
+                onClick={() => handleSwitchPresetMode('standard')}
+                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] cursor-pointer transition-colors ${
+                  presetMode === 'standard'
+                    ? 'bg-accent-solid text-[var(--text-on-accent)] font-semibold'
+                    : 'text-ink-muted hover:text-ink'
+                }`}
+                title="Save & author as a Standard (1–10 word) subtitle preset"
+              >
+                <Type className="w-2.5 h-2.5" />
+                <span>Standard</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSwitchPresetMode('paragraph')}
+                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] cursor-pointer transition-colors ${
+                  presetMode === 'paragraph'
+                    ? 'bg-accent-solid text-[var(--text-on-accent)] font-semibold'
+                    : 'text-ink-muted hover:text-ink'
+                }`}
+                title="Save & author as a Full-Screen Paragraph preset"
+              >
+                <AlignJustify className="w-2.5 h-2.5" />
+                <span>Paragraph</span>
+              </button>
+            </div>
             <Input
               size="xs"
+              autoComplete="off"
+              name="subtitle_preset_label"
               value={meta.name}
               onChange={(e) => setMeta((m) => ({ ...m, name: e.target.value }))}
               placeholder="Preset name..."
-              className="w-44"
+              className="w-40"
               aria-label="Preset name"
             />
             <Input
               size="xs"
+              autoComplete="off"
+              name="subtitle_preset_group"
               value={meta.category}
               onChange={(e) => setMeta((m) => ({ ...m, category: e.target.value }))}
-              placeholder="Category (empty)"
-              className="w-32"
+              placeholder={presetMode === 'paragraph' ? 'Full Paragraph' : 'Category (empty)'}
+              className="w-28"
               aria-label="Preset category"
             />
             <Select

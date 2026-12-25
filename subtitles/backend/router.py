@@ -1,10 +1,19 @@
-from fastapi import APIRouter, File, Query, UploadFile
+from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
+from backend.app.core.path_guard import resolve_safe_path
 from .fonts_service import (
     delete_custom_font,
     list_available_fonts,
     resolve_custom_font_path,
     save_uploaded_font,
+)
+from .sfx_library import (
+    delete_sfx_file,
+    delete_sfx_pack,
+    list_sfx_library,
+    resolve_sfx_file_path,
+    save_sfx_pack,
+    save_uploaded_sfx,
 )
 from .preset_defaults import build_ai_preset_prompt_guide
 from .style_registry import get_empty_preset_template, get_style_schema_payload
@@ -28,6 +37,7 @@ from .schemas import (
     PresetImportRequest,
     PresetValidateRequest,
     SaveDraftRequest,
+    SfxPackUpsertRequest,
     SubtitlePresetUpsert,
     TranscribeRequest,
 )
@@ -100,8 +110,8 @@ def get_empty_template() -> dict:
 
 
 @router.get("/presets/schema")
-def get_preset_schema_guide() -> dict:
-    return build_ai_preset_prompt_guide()
+def get_preset_schema_guide(mode: str = Query(default="standard")) -> dict:
+    return build_ai_preset_prompt_guide(mode=mode)
 
 
 @router.get("/presets/export")
@@ -182,6 +192,64 @@ def serve_custom_font(filename: str) -> FileResponse:
 @router.delete("/fonts/{filename}")
 def remove_custom_font(filename: str) -> dict:
     return delete_custom_font(filename)
+
+
+# ---- Portable Master Sound Effects Library (data/sound_effects/) & Packs ----
+@router.get("/sfx/library")
+def get_sfx_library() -> dict:
+    return list_sfx_library()
+
+
+@router.post("/sfx/upload")
+async def upload_sfx_files(files: list[UploadFile] = File(...)) -> dict:
+    uploaded = []
+    for f in files[:20]:
+        data = await f.read()
+        uploaded.append(save_uploaded_sfx(f.filename or "sound_fx.mp3", data))
+    return {"uploaded": uploaded, "library": list_sfx_library()}
+
+
+@router.get("/sfx/file/{filename}")
+def serve_sfx_file(filename: str) -> FileResponse:
+    path = resolve_sfx_file_path(filename)
+    ext = path.suffix.lower()
+    mime = {
+        ".wav": "audio/wav",
+        ".mp3": "audio/mpeg",
+        ".ogg": "audio/ogg",
+        ".m4a": "audio/mp4",
+        ".flac": "audio/flac",
+        ".aac": "audio/aac",
+        ".webm": "audio/webm",
+    }.get(ext, "application/octet-stream")
+    return FileResponse(path, media_type=mime)
+
+
+@router.delete("/sfx/file/{filename}")
+def remove_sfx_file(filename: str) -> dict:
+    res = delete_sfx_file(filename)
+    return {**res, "library": list_sfx_library()}
+
+
+@router.post("/sfx/packs")
+def upsert_sfx_pack(payload: SfxPackUpsertRequest) -> dict:
+    pack = save_sfx_pack(name=payload.name, items=payload.items, pack_id=payload.id)
+    return {"pack": pack, "library": list_sfx_library()}
+
+
+@router.delete("/sfx/packs/{pack_id}")
+def remove_sfx_pack(pack_id: str) -> dict:
+    res = delete_sfx_pack(pack_id)
+    return {**res, "library": list_sfx_library()}
+
+
+@router.get("/download")
+def download_exported_file(path: str = Query(...)) -> FileResponse:
+    """Direct attachment download for exported .srt, .mov, .mp4, or standalone _sfx.wav."""
+    target = resolve_safe_path(path, allow_root=False)
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="Exported subtitle file not found.")
+    return FileResponse(target, filename=target.name, media_type="application/octet-stream")
 
 
 # ---- Background Queue ----

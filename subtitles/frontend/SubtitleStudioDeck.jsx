@@ -1,32 +1,37 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Braces,
+  AlignJustify,
   ChevronDown,
   Cpu,
   Download,
   FileAudio,
   ListChecks,
   Loader2,
+  Music2,
   Palette,
-  Plus,
+  Play,
   Save,
-  SlidersHorizontal,
   Subtitles,
+  Type,
+  Volume2,
+  VolumeX,
 } from 'lucide-react'
 import { ToolDeckShell } from '@fstudio/sdk'
-import { Alert, Badge, Button, Select } from '@fstudio/sdk'
+import { Alert, Badge, Button, Checkbox, IconButton, Select } from '@fstudio/sdk'
 import CueInspectorBar from './CueInspectorBar.jsx'
 import PresetBar from './PresetBar.jsx'
 import PreviewCanvas from './PreviewCanvas.jsx'
 import SegmentEditor from './SegmentEditor.jsx'
+import SfxLibraryModal from './SfxLibraryModal.jsx'
 import StyleEditorModal from './StyleEditorModal.jsx'
 import SubtitleQueue from './SubtitleQueue.jsx'
 import TimelineRangeBar from './TimelineRangeBar.jsx'
 import TranscribeBar, { ALPHA_CODECS, EXPORT_MODES, RENDER_ENGINES } from './TranscribeBar.jsx'
+import { auditionSfxPattern, playKeyboardPreviewHit } from './sfxPreview.js'
 import { useSubtitleStudio } from './useSubtitleStudio.js'
 
 const RUNNING_JOB_STATUSES = new Set(['queued', 'waiting', 'extracting', 'transcribing', 'exporting', 'rendering'])
-const SPLIT_BREAKPOINT_PX = 720
+const SPLIT_BREAKPOINT_PX = 760
 
 export default function SubtitleStudioDeck({
   currentProject,
@@ -37,11 +42,12 @@ export default function SubtitleStudioDeck({
 }) {
   const workspaceRef = useRef(null)
   const [dragActive, setDragActive] = useState(false)
-  const [styleModal, setStyleModal] = useState({ open: false, tab: 'typography', isNew: false })
+  const [styleModal, setStyleModal] = useState({ open: false, tab: 'typography', isNew: false, preset: null })
+  const [sfxModalOpen, setSfxModalOpen] = useState(false)
   const [showTranscribe, setShowTranscribe] = useState(false)
-  const [showPresets, setShowPresets] = useState(false)
+  const [showPresets, setShowPresets] = useState(true)
   const [showQueue, setShowQueue] = useState(false)
-  const [workspaceSize, setWorkspaceSize] = useState({ w: 0, h: 0 })
+  const [workspaceWidth, setWorkspaceWidth] = useState(0)
 
   const studio = useSubtitleStudio({
     currentProject,
@@ -68,7 +74,6 @@ export default function SubtitleStudioDeck({
     () => (studio.jobs || []).some((j) => RUNNING_JOB_STATUSES.has(j.status)),
     [studio.jobs]
   )
-  const anyDrawerOpen = hasDraft && (showTranscribe || showPresets || showQueue || hasRunningJobs)
 
   // Auto-open Transcribe panel when a new audio/video file is dropped into the deck externally
   useEffect(() => {
@@ -77,18 +82,14 @@ export default function SubtitleStudioDeck({
     }
   }, [droppedFile])
 
-  // Measure the draft split pane so preview width adapts to aspect ratio & side drawers
+  // Measure available workspace width so preview column fits cleanly at ANY window/side-pane width
   useEffect(() => {
     const el = workspaceRef.current
     if (!el || !hasDraft) return
     const update = () => {
-      const rect = el.getBoundingClientRect()
-      const w = Math.round(rect.width)
-      const h = Math.round(rect.height)
+      const w = Math.round(el.getBoundingClientRect().width)
       if (w <= 0) return
-      setWorkspaceSize((prev) =>
-        Math.abs(prev.w - w) >= 2 || Math.abs(prev.h - h) >= 2 ? { w, h } : prev
-      )
+      setWorkspaceWidth((prev) => (Math.abs(prev - w) >= 2 ? w : prev))
     }
     update()
     const obs = new ResizeObserver(update)
@@ -101,24 +102,20 @@ export default function SubtitleStudioDeck({
   const aspect = canvasW / canvasH
   const isVertical = aspect < 0.85
   const isSquare = aspect >= 0.85 && aspect <= 1.2
-  const isStacked = workspaceSize.w > 0 && workspaceSize.w < SPLIT_BREAKPOINT_PX
+  const isStacked = workspaceWidth > 0 && workspaceWidth < SPLIT_BREAKPOINT_PX
 
   const previewColW = useMemo(() => {
-    if (!hasDraft || workspaceSize.w < SPLIT_BREAKPOINT_PX) return null
-    const w = workspaceSize.w
-    const h = anyDrawerOpen ? 600 : workspaceSize.h || 600
-    const minEditorW = 310
-    const gap = 12
-    const availStageH = Math.max(220, h - 180)
-    const idealColW = Math.round(availStageH * aspect + 28)
-    const minShare = isVertical ? 0.24 : isSquare ? 0.3 : 0.42
-    const maxShare = isVertical ? 0.44 : isSquare ? 0.5 : 0.6
-    const maxCap = isVertical ? 520 : isSquare ? 600 : 860
-    const minPx = Math.max(isVertical ? 236 : isSquare ? 280 : 340, Math.round(w * minShare))
-    const maxPx = Math.min(w - minEditorW - gap, Math.round(w * maxShare), maxCap)
-    if (maxPx <= minPx) return Math.max(220, w - minEditorW - gap)
-    return Math.max(minPx, Math.min(maxPx, idealColW))
-  }, [anyDrawerOpen, aspect, hasDraft, isSquare, isVertical, workspaceSize.h, workspaceSize.w])
+    if (!hasDraft || workspaceWidth < SPLIT_BREAKPOINT_PX) return null
+    const w = workspaceWidth
+    const minEditorW = 340
+    const gap = 14
+    const idealShare = isVertical ? 0.32 : isSquare ? 0.38 : 0.44
+    const maxCap = isVertical ? 380 : isSquare ? 460 : 560
+    const minPx = isVertical ? 260 : isSquare ? 300 : 340
+    const maxPx = Math.min(w - minEditorW - gap, maxCap)
+    if (maxPx <= minPx) return Math.max(240, w - minEditorW - gap)
+    return Math.max(minPx, Math.min(maxPx, Math.round(w * idealShare)))
+  }, [hasDraft, isSquare, isVertical, workspaceWidth])
 
   const handleDrop = (e) => {
     setDragActive(false)
@@ -148,8 +145,8 @@ export default function SubtitleStudioDeck({
       icon={Subtitles}
       iconClassName="text-accent"
       dropActive={dragActive}
-      scrollBody={!hasDraft || anyDrawerOpen}
-      bodyClassName={hasDraft ? 'gap-2' : ''}
+      scrollBody={true}
+      bodyClassName="gap-2.5 pb-6"
       onClose={onClose}
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('application/x-fstudio-file')) {
@@ -162,6 +159,35 @@ export default function SubtitleStudioDeck({
       onDrop={handleDrop}
       headerExtra={
         <>
+          {/* Clear 2-Mode Switcher: Standard (1–10 words) vs Full-Screen Paragraph */}
+          <div className="inline-flex items-center rounded-[var(--radius-xs)] border border-line bg-input p-0.5 text-[10.5px]">
+            <button
+              type="button"
+              onClick={() => studio.handleSwitchStudioMode('standard')}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-xs)] cursor-pointer transition-colors ${
+                studio.studioMode === 'standard'
+                  ? 'bg-accent-solid text-[var(--text-on-accent)] font-semibold'
+                  : 'text-ink-muted hover:text-ink'
+              }`}
+              title="Classic 1–10 word subtitles positioned at bottom/custom spot with classic presets"
+            >
+              <Type className="w-3 h-3" />
+              <span>Standard (1–10w)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => studio.handleSwitchStudioMode('paragraph')}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-xs)] cursor-pointer transition-colors ${
+                studio.studioMode === 'paragraph'
+                  ? 'bg-accent-solid text-[var(--text-on-accent)] font-semibold'
+                  : 'text-ink-muted hover:text-ink'
+              }`}
+              title="Full-Screen Justified Paragraph mode (word-by-word reveal filling whole frame for DaVinci scaling)"
+            >
+              <AlignJustify className="w-3 h-3" />
+              <span>Full-Screen Paragraph</span>
+            </button>
+          </div>
           {studio.status && (
             <Badge
               tone={studio.status.compute_device === 'cuda' ? 'accent' : 'neutral'}
@@ -195,7 +221,7 @@ export default function SubtitleStudioDeck({
         </>
       }
     >
-      {/* Compact Collapsible Toolbar when Editing a Draft (Frees vertical space for Preview) */}
+      {/* Compact Collapsible Drawer Bar when Editing a Draft (Zero duplicate Customize buttons!) */}
       {hasDraft && (
         <div className="shrink-0 min-w-0 flex flex-wrap items-center justify-between gap-1.5 px-2 py-1.5 rounded-[var(--radius-sm)] border border-line-subtle bg-input">
           <div className="flex flex-wrap items-center gap-1 min-w-0">
@@ -223,7 +249,7 @@ export default function SubtitleStudioDeck({
               className={showPresets ? 'text-accent' : ''}
               title="Toggle subtitle style presets"
             >
-              <span className="max-w-[140px] truncate">
+              <span className="max-w-[160px] truncate">
                 {activePresetObj?.name || studio.activeStyle?.preset_name || 'Presets'}
               </span>
               <ChevronDown
@@ -247,41 +273,16 @@ export default function SubtitleStudioDeck({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-1 shrink-0">
-            <Button
-              variant="subtle"
-              size="xs"
-              icon={SlidersHorizontal}
-              onClick={() => setStyleModal({ open: true, tab: 'typography', isNew: false })}
-              title="Customize active subtitle style"
-            >
-              Customize
-            </Button>
-            <Button
-              variant="ghost"
-              size="xs"
-              icon={Braces}
-              onClick={() => setStyleModal({ open: true, tab: 'json', isNew: false })}
-              title="Edit or import preset JSON / AI prompt"
-            >
-              JSON / AI
-            </Button>
-            <Button
-              variant="ghost"
-              size="xs"
-              icon={Plus}
-              onClick={() => setStyleModal({ open: true, tab: 'new', isNew: true })}
-              title="Create a new subtitle preset"
-            >
-              New
-            </Button>
-          </div>
+          <span className="text-[10px] text-ink-muted hidden sm:inline">
+            Click Customize icon on any preset card to edit it
+          </span>
         </div>
       )}
 
       {/* Top Transcribe Bar */}
       {(!hasDraft || showTranscribe) && (
         <TranscribeBar
+          studioMode={studio.studioMode}
           dragActive={dragActive}
           sourceFile={studio.sourceFile}
           onClearSource={() => studio.setSourceFile(null)}
@@ -318,14 +319,18 @@ export default function SubtitleStudioDeck({
         />
       )}
 
-      {/* Preset Bar */}
+      {/* Preset Bar (Strictly filtered to active Mode · Per-Card Customize Button) */}
       {(!hasDraft || showPresets) && (
         <PresetBar
+          studioMode={studio.studioMode}
           presets={studio.presets}
           activeStyle={studio.activeStyle}
           onApplyPreset={studio.handleApplyPreset}
+          onCustomizePreset={(preset) =>
+            setStyleModal({ open: true, tab: 'typography', isNew: false, preset })
+          }
           onOpenStyleModal={(tab) =>
-            setStyleModal({ open: true, tab, isNew: tab === 'new' })
+            setStyleModal({ open: true, tab, isNew: tab === 'new', preset: null })
           }
           onDuplicatePreset={studio.handleDuplicatePreset}
           onDeletePreset={studio.handleDeletePreset}
@@ -333,39 +338,24 @@ export default function SubtitleStudioDeck({
         />
       )}
 
-      {/* Live Queue */}
-      {(!hasDraft || showQueue || hasRunningJobs) && (
-        <SubtitleQueue
-          jobs={studio.jobs}
-          onLoadDraft={studio.loadDraftByPath}
-          onCancelJob={studio.handleCancelJob}
-          onClearJobs={studio.handleClearJobs}
-        />
-      )}
-
-      {/* Interactive Split Workspace (Ratio-Adaptive Preview + Timeline | Cue Inspector + Line Editor + Export) */}
+      {/* Interactive Responsive Workspace (Sticky Preview Left | Full-View Subtitle Lines Right) */}
       {studio.draft && (
         <div
           ref={workspaceRef}
           style={
             previewColW && !isStacked
-              ? { gridTemplateColumns: `${previewColW}px minmax(300px, 1fr)` }
+              ? { gridTemplateColumns: `${previewColW}px minmax(0, 1fr)` }
               : undefined
           }
-          className={`min-w-0 grid gap-3 ${
+          className={`min-w-0 w-full grid gap-3.5 items-start ${
             isStacked ? 'grid-cols-1' : 'grid-cols-1 lg:grid-cols-2'
-          } ${
-            anyDrawerOpen
-              ? 'flex-none pt-1 border-t border-line-subtle'
-              : isStacked
-              ? 'flex-1 min-h-0 overflow-y-auto pr-0.5'
-              : 'flex-1 min-h-0 overflow-hidden'
           }`}
         >
-          <div className="min-w-0 min-h-0 flex flex-col gap-2">
+          <div className={`min-w-0 flex flex-col gap-2 ${!isStacked ? 'sticky top-0 self-start' : ''}`}>
             <PreviewCanvas
               draft={studio.draft}
               presetsById={studio.presetsById}
+              sfxLibrary={studio.sfxLibrary}
               sourceItem={studio.matchedDraftSource}
               currentTime={studio.currentTime}
               onTimeChange={studio.setCurrentTime}
@@ -377,7 +367,7 @@ export default function SubtitleStudioDeck({
               onChangeCanvasRatio={(w, h) =>
                 studio.mutateDraft((prev) => ({ ...prev, canvas_width: w, canvas_height: h }))
               }
-              stacked={isStacked || anyDrawerOpen}
+              stacked={true}
             />
 
             <TimelineRangeBar
@@ -411,11 +401,12 @@ export default function SubtitleStudioDeck({
           </div>
 
           <div
-            className={`min-w-0 flex flex-col gap-2 ${
-              !isStacked && previewColW ? 'border-l border-line-subtle pl-3' : ''
-            } ${isStacked || anyDrawerOpen ? 'min-h-[340px] max-h-[560px]' : 'min-h-0'}`}
+            className={`min-w-0 flex flex-col gap-2.5 ${
+              !isStacked && previewColW ? 'border-l border-line-subtle pl-3.5' : ''
+            }`}
           >
             <CueInspectorBar
+              studioMode={studio.studioMode}
               cue={selectedCue}
               baseStyle={studio.draft.style}
               presets={studio.presets}
@@ -439,6 +430,8 @@ export default function SubtitleStudioDeck({
             />
 
             <SegmentEditor
+              studioMode={studio.studioMode}
+              maxWords={studio.maxWords}
               segments={studio.draft.segments}
               renderRanges={studio.draft.render_ranges}
               currentTime={studio.currentTime}
@@ -462,8 +455,12 @@ export default function SubtitleStudioDeck({
                 }))
               }
               onAddHook={studio.handleAddHook}
+              onRegroupParagraphs={studio.handleRegroupParagraphs}
+              onRegroupWordCount={studio.handleRegroupWordCount}
+              onMergeWithNext={studio.handleMergeWithNext}
               onUpdateSegmentText={studio.handleUpdateSegmentText}
               onCycleWordStyle={studio.handleCycleWordStyle}
+              onPaintWordMarker={studio.handlePaintWordMarker}
               onDeleteSegment={(id) =>
                 studio.mutateDraft((prev) => ({
                   ...prev,
@@ -471,74 +468,305 @@ export default function SubtitleStudioDeck({
                 }))
               }
             />
+          </div>
+        </div>
+      )}
 
-            {/* Bottom Save & Re-Export Bar */}
-            <div className="shrink-0 pt-1.5 border-t border-line-subtle flex flex-wrap items-center justify-between gap-2">
+      {/* Dedicated Full-Width Bottom Export Section (Completely separated below Preview & Lines) */}
+      {studio.draft && (
+        <div className="shrink-0 min-w-0 w-full mt-1 rounded-[var(--radius-md)] border border-line bg-surface p-3 space-y-2.5 shadow-[var(--shadow-sm)]">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-line-subtle">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold text-ink">Export &amp; Keyboard Sound</span>
+              <Badge tone={studio.studioMode === 'paragraph' ? 'info' : 'neutral'} size="xxs">
+                {studio.studioMode === 'paragraph' ? 'Full-Screen Paragraph' : 'Standard (1–10w)'}
+              </Badge>
+            </div>
+
+            <Button
+              variant="secondary"
+              size="xs"
+              icon={Save}
+              loading={studio.savingDraft}
+              disabled={!studio.draftDirty || studio.savingDraft || !studio.draftPath}
+              onClick={studio.handleSaveDraft}
+            >
+              {studio.draftDirty ? 'Save Draft*' : 'Draft Saved'}
+            </Button>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2 text-[11px]">
               <Button
-                variant="secondary"
+                variant={studio.draft.style?.sfx?.enabled ? 'subtle' : 'ghost'}
                 size="xs"
-                icon={Save}
-                loading={studio.savingDraft}
-                disabled={!studio.draftDirty || studio.savingDraft || !studio.draftPath}
-                onClick={studio.handleSaveDraft}
+                icon={studio.draft.style?.sfx?.enabled ? Volume2 : VolumeX}
+                className={studio.draft.style?.sfx?.enabled ? 'text-accent' : 'text-ink-muted'}
+                onClick={() => {
+                  const willEnable = !studio.draft.style?.sfx?.enabled
+                  studio.handleToggleQuickSfx()
+                  if (willEnable) {
+                    playKeyboardPreviewHit(
+                      studio.draft.style?.sfx?.preset || 'mech_thock',
+                      studio.draft.style?.sfx?.volume ?? 0.55,
+                      studio.draft.style?.sfx?.pitch_variance ?? 0.08,
+                      studio.sfxLibrary
+                    )
+                  }
+                }}
+                title="Toggle Per-Word Keyboard Sound ON/OFF (completely optional!)"
               >
-                {studio.draftDirty ? 'Save Draft*' : 'Draft Saved'}
+                {studio.draft.style?.sfx?.enabled ? 'Key SFX: ON' : 'Key SFX: OFF'}
               </Button>
 
-              <div className="flex flex-wrap items-center gap-1.5">
+              {/* Live Sound Style / Typewriter / Master Sound / Pack Selector */}
+              <div className="flex items-center gap-1">
                 <Select
                   size="xs"
-                  value={studio.reExportMode}
-                  onChange={(e) => studio.setReExportMode(e.target.value)}
+                  value={studio.draft.style?.sfx?.preset || 'mech_thock'}
+                  onChange={(e) => {
+                    const nextId = e.target.value
+                    studio.handleUpdateSfx({ preset: nextId, enabled: true })
+                    auditionSfxPattern(
+                      nextId,
+                      studio.draft.style?.sfx?.volume ?? 0.55,
+                      studio.draft.style?.sfx?.pitch_variance ?? 0.08,
+                      studio.sfxLibrary
+                    )
+                  }}
+                  title="Choose built-in keyboard/typewriter sound, uploaded master sound, or Sound Pack"
+                  className="max-w-[200px]"
                 >
-                  {EXPORT_MODES.map((m) => (
-                    <option key={m.value} value={m.value}>
-                      {m.label}
-                    </option>
-                  ))}
+                  <optgroup label="Built-in Keyboard & Typewriter">
+                    {(studio.sfxLibrary?.builtins?.length
+                      ? studio.sfxLibrary.builtins
+                      : [
+                          { id: 'mech_thock', label: 'Mechanical Thock (Creamy)' },
+                          { id: 'mech_click', label: 'Mechanical Click (Crisp)' },
+                          { id: 'typewriter', label: 'Vintage Typewriter' },
+                          { id: 'soft_tap', label: 'Soft Laptop Key Tap' },
+                          { id: 'pop_tick', label: 'Minimal UI Pop / Tick' },
+                        ]
+                    ).map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                  {(studio.sfxLibrary?.packs || []).length > 0 && (
+                    <optgroup label="My Sound Packs (Auto-Mix)">
+                      {studio.sfxLibrary.packs.map((pk) => (
+                        <option key={pk.preset_id} value={pk.preset_id}>
+                          🎛 {pk.name} ({pk.items.length})
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {(studio.sfxLibrary?.files || []).length > 0 && (
+                    <optgroup label="Master Sounds (data/sound_effects)">
+                      {studio.sfxLibrary.files.map((f) => (
+                        <option key={f.id} value={f.id}>
+                          🎵 {f.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                 </Select>
 
-                {studio.reExportMode !== 'srt' && (
-                  <>
-                    <Select
-                      size="xs"
-                      value={studio.alphaCodec}
-                      onChange={(e) => studio.setAlphaCodec(e.target.value)}
-                    >
-                      {ALPHA_CODECS.map((c) => (
-                        <option key={c.value} value={c.value}>
-                          {c.label}
-                        </option>
-                      ))}
-                    </Select>
-                    <Select
-                      size="xs"
-                      value={studio.renderEngine}
-                      onChange={(e) => studio.setRenderEngine(e.target.value)}
-                    >
-                      {RENDER_ENGINES.map((re) => (
-                        <option key={re.value} value={re.value}>
-                          {re.label}
-                        </option>
-                      ))}
-                    </Select>
-                  </>
-                )}
+                <IconButton
+                  variant="subtle"
+                  size="xs"
+                  className="text-accent"
+                  onClick={() =>
+                    auditionSfxPattern(
+                      studio.draft.style?.sfx?.preset || 'mech_thock',
+                      studio.draft.style?.sfx?.volume ?? 0.55,
+                      studio.draft.style?.sfx?.pitch_variance ?? 0.08,
+                      studio.sfxLibrary,
+                      {
+                        trigger: studio.draft.style?.sfx?.trigger || 'per_word',
+                        hitsPerWord: Number(studio.draft.style?.sfx?.hits_per_word || 1),
+                        charsPerClick: Number(studio.draft.style?.sfx?.chars_per_click || 2),
+                      }
+                    )
+                  }
+                  title="Play realistic typing preview with current sound & click rhythm"
+                >
+                  <Play className="w-3 h-3 fill-current" />
+                </IconButton>
 
                 <Button
-                  variant="primary"
+                  variant="subtle"
                   size="xs"
-                  icon={Download}
-                  loading={studio.reExporting}
-                  disabled={studio.reExporting || !studio.draft.segments?.length}
-                  onClick={studio.handleReExport}
+                  icon={Music2}
+                  onClick={() => setSfxModalOpen(true)}
+                  title="Upload Pixabay/custom sounds to global data/sound_effects/ and build Sound Packs"
                 >
-                  Export
+                  Sound Library
+                  {((studio.sfxLibrary?.files?.length || 0) + (studio.sfxLibrary?.packs?.length || 0)) > 0
+                    ? ` (${(studio.sfxLibrary?.files?.length || 0) + (studio.sfxLibrary?.packs?.length || 0)})`
+                    : ''}
                 </Button>
               </div>
+
+              {studio.draft.style?.sfx?.enabled && (
+                <>
+                  <Select
+                    size="xs"
+                    value={
+                      studio.draft.style?.sfx?.trigger === 'per_word_burst'
+                        ? 'per_alphabet'
+                        : studio.draft.style?.sfx?.trigger || 'per_word'
+                    }
+                    onChange={(e) => {
+                      const nextTrig = e.target.value
+                      studio.handleUpdateSfx({ trigger: nextTrig })
+                      auditionSfxPattern(
+                        studio.draft.style?.sfx?.preset || 'mech_thock',
+                        studio.draft.style?.sfx?.volume ?? 0.55,
+                        studio.draft.style?.sfx?.pitch_variance ?? 0.08,
+                        studio.sfxLibrary,
+                        {
+                          trigger: nextTrig,
+                          hitsPerWord: Number(studio.draft.style?.sfx?.hits_per_word || 1),
+                          charsPerClick: Number(studio.draft.style?.sfx?.chars_per_click || 2),
+                        }
+                      )
+                    }}
+                    title="Choose fixed clicks/word or realistic letter-based click density"
+                  >
+                    <option value="per_word">Fixed Clicks / Word</option>
+                    <option value="per_alphabet">By Letters (Realistic)</option>
+                    <option value="every_2nd_word">Subtle (Every 2nd Word)</option>
+                    <option value="marked_only">Marked Words Only</option>
+                  </Select>
+
+                  {(studio.draft.style?.sfx?.trigger || 'per_word') === 'per_word' && (
+                    <Select
+                      size="xs"
+                      value={String(studio.draft.style?.sfx?.hits_per_word || 1)}
+                      onChange={(e) => {
+                        const n = parseInt(e.target.value, 10)
+                        studio.handleUpdateSfx({ hits_per_word: n })
+                        auditionSfxPattern(
+                          studio.draft.style?.sfx?.preset || 'mech_thock',
+                          studio.draft.style?.sfx?.volume ?? 0.55,
+                          studio.draft.style?.sfx?.pitch_variance ?? 0.08,
+                          studio.sfxLibrary,
+                          { trigger: 'per_word', hitsPerWord: n, charsPerClick: 2 }
+                        )
+                      }}
+                      title="Exact number of clicks per word"
+                    >
+                      <option value="1">1 click / word</option>
+                      <option value="2">2 clicks / word</option>
+                      <option value="3">3 clicks / word</option>
+                      <option value="4">4 clicks / word</option>
+                    </Select>
+                  )}
+
+                  {(studio.draft.style?.sfx?.trigger === 'per_alphabet' ||
+                    studio.draft.style?.sfx?.trigger === 'per_word_burst') && (
+                    <Select
+                      size="xs"
+                      value={String(studio.draft.style?.sfx?.chars_per_click || 2)}
+                      onChange={(e) => {
+                        const div = parseInt(e.target.value, 10)
+                        studio.handleUpdateSfx({ chars_per_click: div })
+                        auditionSfxPattern(
+                          studio.draft.style?.sfx?.preset || 'mech_thock',
+                          studio.draft.style?.sfx?.volume ?? 0.55,
+                          studio.draft.style?.sfx?.pitch_variance ?? 0.08,
+                          studio.sfxLibrary,
+                          { trigger: 'per_alphabet', hitsPerWord: 1, charsPerClick: div }
+                        )
+                      }}
+                      title="Divide word letters by this number (e.g. ÷2: 5 letters→2 clicks, 10 letters→5 clicks, min 1/word)"
+                    >
+                      <option value="1">Every letter (÷1)</option>
+                      <option value="2">2 letters = 1 click (÷2)</option>
+                      <option value="3">3 letters = 1 click (÷3)</option>
+                      <option value="4">4 letters = 1 click (÷4)</option>
+                    </Select>
+                  )}
+
+                  <Checkbox
+                    label="Embed in Video"
+                    checked={studio.embedSfx}
+                    onChange={(e) => studio.setEmbedSfx(e.target.checked)}
+                  />
+                  <Checkbox
+                    label="+ Separate SFX .wav"
+                    checked={studio.exportSfxSeparate}
+                    onChange={(e) => studio.setExportSfxSeparate(e.target.checked)}
+                  />
+                </>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Select
+                size="xs"
+                value={studio.reExportMode}
+                onChange={(e) => studio.setReExportMode(e.target.value)}
+              >
+                {EXPORT_MODES.map((m) => (
+                  <option key={m.value} value={m.value}>
+                    {m.label}
+                  </option>
+                ))}
+              </Select>
+
+              {(studio.reExportMode === 'mov' || studio.reExportMode === 'both') && (
+                <>
+                  <Select
+                    size="xs"
+                    value={studio.alphaCodec}
+                    onChange={(e) => studio.setAlphaCodec(e.target.value)}
+                  >
+                    {ALPHA_CODECS.map((c) => (
+                      <option key={c.value} value={c.value}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </Select>
+                  <Select
+                    size="xs"
+                    value={studio.renderEngine}
+                    onChange={(e) => studio.setRenderEngine(e.target.value)}
+                  >
+                    {RENDER_ENGINES.map((re) => (
+                      <option key={re.value} value={re.value}>
+                        {re.label}
+                      </option>
+                    ))}
+                  </Select>
+                </>
+              )}
+
+              <Button
+                variant="primary"
+                size="xs"
+                icon={Download}
+                loading={studio.reExporting}
+                disabled={studio.reExporting || !studio.draft.segments?.length}
+                onClick={studio.handleReExport}
+              >
+                Export
+              </Button>
             </div>
           </div>
         </div>
+      )}
+
+      {/* Render Queue & One-Click Downloads (Below Export Section) */}
+      {(!hasDraft || showQueue || hasRunningJobs) && (
+        <SubtitleQueue
+          jobs={studio.jobs}
+          onLoadDraft={studio.loadDraftByPath}
+          onCancelJob={studio.handleCancelJob}
+          onClearJobs={studio.handleClearJobs}
+        />
       )}
 
       {studio.error && (
@@ -550,20 +778,44 @@ export default function SubtitleStudioDeck({
       {/* Full Dynamic Schema-Driven Style & Preset Studio Modal */}
       <StyleEditorModal
         open={styleModal.open}
+        studioMode={studio.studioMode}
         initialTab={styleModal.tab}
         isNewMode={styleModal.isNew}
-        baseStyle={studio.activeStyle}
-        activePreset={activePresetObj}
+        baseStyle={
+          styleModal.preset && styleModal.preset.id !== activePresetObj?.id
+            ? styleModal.preset.config
+            : studio.activeStyle
+        }
+        activePreset={styleModal.preset || activePresetObj}
         styleSchema={studio.styleSchema}
         fonts={studio.fonts}
+        sfxLibrary={studio.sfxLibrary}
         canvasWidth={studio.draft?.canvas_width || 0}
         canvasHeight={studio.draft?.canvas_height || 0}
-        onClose={() => setStyleModal((prev) => ({ ...prev, open: false }))}
+        onClose={() => setStyleModal((prev) => ({ ...prev, open: false, preset: null }))}
         onApplyToDraft={studio.handleUpdateStyle}
         onSavePreset={studio.handleSavePreset}
         onImportPresetsJson={studio.handleImportPresetsJson}
         onRestoreRevision={studio.handleRestoreRevision}
         onUploadFont={studio.handleUploadFont}
+      />
+
+      {/* Global Master Sound Effects & Sound Pack Manager Modal */}
+      <SfxLibraryModal
+        open={sfxModalOpen}
+        onClose={() => setSfxModalOpen(false)}
+        sfxLibrary={studio.sfxLibrary}
+        activePresetId={studio.draft?.style?.sfx?.preset || 'mech_thock'}
+        sfxEnabled={Boolean(studio.draft?.style?.sfx?.enabled)}
+        sfxVolume={studio.draft?.style?.sfx?.volume ?? 0.55}
+        sfxPitchVar={studio.draft?.style?.sfx?.pitch_variance ?? 0.08}
+        onSelectSfx={(presetId, enable = true) =>
+          studio.handleUpdateSfx({ preset: presetId, enabled: enable })
+        }
+        onUploadSfx={studio.handleUploadSfx}
+        onDeleteSfx={studio.handleDeleteSfx}
+        onSavePack={studio.handleSaveSfxPack}
+        onDeletePack={studio.handleDeleteSfxPack}
       />
     </ToolDeckShell>
   )

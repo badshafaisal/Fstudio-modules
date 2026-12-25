@@ -1,0 +1,61 @@
+{
+  "schema_version": "fstudio.module.v1",
+  "id": "voxcpm2",
+  "name": "VoxCPM2 Studio (48kHz Clone)",
+  "version": "1.0.0",
+  "category": "AI & Audio",
+  "tagline": "48kHz Studio TTS, Voice Design, Zero-Transcript & Ultimate Voice Cloning",
+  "description": "Standalone OpenBMB VoxCPM2 (Apache 2.0, Commercial-Safe) AI Voice Studio in its own isolated runtime: 48kHz studio output, 30+ languages, Natural-Language Voice Design, Controllable Voice Cloning, Ultimate Hi-Fi Cloning with Auto-Transcribe, Saved Voice Profiles, smart 6GB VRAM safe mode with automatic CPU fallback, and full diffusion/CFG/retry controls.",
+  "changelog": "Initial release: standalone VoxCPM2 2B (48kHz) + optional VoxCPM 1.5 (800M) with all 4 synthesis/cloning modes, mic recorder, ref trimmer, Whisper auto-transcribe, saved voice profiles, and 6GB GPU safe auto-fallback.",
+  "icon": "AudioLines",
+  "accent": "text-accent",
+  "order": 62,
+  "requires_gpu": false,
+  "min_core_version": "0.3.2",
+  "ui_slots": {
+    "sidebar": {
+      "label": "VoxCPM2 Studio",
+      "mode": "deck"
+    },
+    "deck": "VoxCpmDeck"
+  },
+  "backend": {
+    "entry": "backend/router.py",
+    "hooks": "backend/hooks.py",
+    "api_prefix": "/api/voxcpm2",
+    "job_namespace": "voxcpm2"
+  },
+  "frontend": {
+    "entry": "frontend/index.jsx",
+    "prod_entry": "frontend/dist/index.mjs"
+  },
+  "dependencies": {
+    "python_env": "venv-voxcpm",
+    "managed_by_module": true,
+    "python_packages": [],
+    "npm_packages": []
+  },
+  "size_estimates_mb": {
+    "code": 0.12,
+    "python_deps": 2800,
+    "default_model": 4960
+  },
+  "models": [
+    {
+      "id": "voice/voxcpm2",
+      "label": "VoxCPM2 (2B · 48kHz Studio · 30 Langs)",
+      "size_mb": 4960,
+      "required": false,
+      "default_selected": true
+    },
+    {
+      "id": "voice/voxcpm1.5",
+      "label": "VoxCPM 1.5 (800M · 44.1kHz · Fast 6GB)",
+      "size_mb": 1950,
+      "required": false,
+      "default_selected": false
+    }
+  ],
+  "db_tables": [],
+  "restart_on_uninstall": "never"
+}

@@ -1,5 +1,11 @@
+import json
 from typing import Any
-from .style_registry import PRESET_SCHEMA_VERSION, build_schema_enum_summary, get_empty_preset_template
+from .style_registry import (
+    PRESET_SCHEMA_VERSION,
+    build_full_schema_field_guide,
+    get_empty_preset_template,
+    get_null_preset_template,
+)
 
 # Curated cross-domain keyword -> emoji map for optional Auto Emoji Overlay
 EMOJI_KEYWORDS: dict[str, str] = {
@@ -341,23 +347,207 @@ STARTER_PRESETS: list[dict[str, Any]] = [
             "motion": {"enter_type": "none", "exit_type": "none", "easing": "linear", "duration_ms": 100, "fade_in_ms": 0, "fade_out_ms": 0},
         },
     ),
+    _preset(
+        slug="full-paragraph-reveal",
+        name="Full Paragraph Reveal",
+        category="Full Paragraph",
+        role="subtitle",
+        tags=["full-paragraph", "full-frame", "davinci", "justify", "word-by-word", "typewriter"],
+        description="Full-display auto-fit justified paragraph (up to 65 words / 12 lines): fills the whole frame razor-sharp so you can resize & position anywhere in DaVinci Resolve",
+        config={
+            "pacing": {
+                "display_mode": "paragraph_reveal",
+                "max_words_per_line": 14,
+                "max_lines": 12,
+                "word_reveal_mode": "fade_in",
+                "word_reveal_ms": 100,
+                "paragraph_max_words": 65,
+                "auto_fit_frame": True,
+                "strip_punctuation": False,
+            },
+            "typography": {
+                "font_family": "Liberation Sans", "fallback_font": "Noto Sans", "font_size": 86, "font_weight": 700,
+                "text_transform": "none", "letter_spacing": 0.3, "line_height": 1.32, "max_width_pct": 92,
+                "text_align": "justify", "fill_mode": "solid", "primary_color": "#F8FAFC",
+            },
+            "active_word": {
+                "enabled": True, "mode": "color", "text_color": "#FACC15", "spoken_color": "#F8FAFC",
+                "upcoming_opacity": 0.2, "pop_scale": 102, "y_offset_px": 0,
+                "marker_bg_color": "#FACC15", "marker_text_color": "#09090B",
+                "emphasis_color": "#38BDF8", "emphasis_scale": 105,
+            },
+            "outline": {"enabled": True, "color": "#09090B", "width": 1.5, "opacity": 0.85, "line_join": "round"},
+            "extrusion_3d": {"enabled": False},
+            "shadow": {"enabled": True, "color": "#000000", "opacity": 0.78, "offset_x": 0.0, "offset_y": 4.0, "blur": 10.0},
+            "glow": {"enabled": False},
+            "backdrop": {"mode": "none"},
+            "decorations": {"emoji_enabled": False},
+            "sfx": {"enabled": False, "preset": "mech_thock", "trigger": "per_word", "volume": 0.50, "pitch_variance": 0.08},
+            "layout": {"reference_width": 1920, "reference_height": 1080, "alignment": 5, "anchor": "center", "pos_x": 0.5, "pos_y": 0.50, "safe_margin_x_pct": 4, "safe_margin_y_pct": 6},
+            "motion": {"enter_type": "fade", "exit_type": "fade", "easing": "ease_out_cubic", "duration_ms": 140, "fade_in_ms": 80, "fade_out_ms": 100},
+        },
+    ),
+    _preset(
+        slug="editorial-paragraph-justify",
+        name="Editorial Paragraph Justify",
+        category="Paragraph & Editorial",
+        role="subtitle",
+        tags=["paragraph", "justify", "word-by-word", "documentary", "editorial"],
+        description="Full justified paragraph with locked zero-jump layout, smooth 1-by-1 word reveal synced to voice & optional keyboard SFX",
+        config={
+            "pacing": {
+                "display_mode": "paragraph_reveal",
+                "max_words_per_line": 10,
+                "max_lines": 8,
+                "word_reveal_mode": "fade_in",
+                "word_reveal_ms": 110,
+                "paragraph_max_words": 38,
+                "strip_punctuation": False,
+            },
+            "typography": {
+                "font_family": "Liberation Sans", "fallback_font": "Noto Sans", "font_size": 46, "font_weight": 700,
+                "text_transform": "none", "letter_spacing": 0.3, "line_height": 1.38, "max_width_pct": 76,
+                "text_align": "justify", "fill_mode": "solid", "primary_color": "#F8FAFC",
+            },
+            "active_word": {
+                "enabled": True, "mode": "color", "text_color": "#FACC15", "spoken_color": "#F8FAFC",
+                "upcoming_opacity": 0.2, "pop_scale": 103, "y_offset_px": 0,
+                "marker_bg_color": "#FACC15", "marker_text_color": "#09090B",
+                "emphasis_color": "#38BDF8", "emphasis_scale": 106,
+            },
+            "outline": {"enabled": True, "color": "#09090B", "width": 1.5, "opacity": 0.85, "line_join": "round"},
+            "extrusion_3d": {"enabled": False},
+            "shadow": {"enabled": True, "color": "#000000", "opacity": 0.72, "offset_x": 0.0, "offset_y": 4.0, "blur": 10.0},
+            "glow": {"enabled": False},
+            "backdrop": {"mode": "none"},
+            "decorations": {"emoji_enabled": False},
+            "sfx": {"enabled": False, "preset": "mech_thock", "trigger": "per_word", "volume": 0.55, "pitch_variance": 0.08},
+            "layout": {"reference_width": 1920, "reference_height": 1080, "alignment": 5, "anchor": "center", "pos_x": 0.5, "pos_y": 0.52, "safe_margin_x_pct": 10, "safe_margin_y_pct": 10},
+            "motion": {"enter_type": "fade", "exit_type": "fade", "easing": "ease_out_cubic", "duration_ms": 180, "fade_in_ms": 100, "fade_out_ms": 140},
+        },
+    ),
+    _preset(
+        slug="dark-glass-paragraph-card",
+        name="Dark Glass Paragraph Card",
+        category="Paragraph & Editorial",
+        role="subtitle",
+        tags=["paragraph", "justify", "glass", "ghost-preview", "explainer"],
+        description="Frosted dark card holding a justified paragraph where upcoming words stay subtly dimmed and light up word-by-word with voice",
+        config={
+            "pacing": {
+                "display_mode": "paragraph_reveal",
+                "max_words_per_line": 10,
+                "max_lines": 8,
+                "word_reveal_mode": "ghost_preview",
+                "word_reveal_ms": 120,
+                "paragraph_max_words": 38,
+                "strip_punctuation": False,
+            },
+            "typography": {
+                "font_family": "DejaVu Sans", "fallback_font": "Noto Sans", "font_size": 44, "font_weight": 700,
+                "text_transform": "none", "letter_spacing": 0.2, "line_height": 1.42, "max_width_pct": 74,
+                "text_align": "justify", "fill_mode": "solid", "primary_color": "#FFFFFF",
+            },
+            "active_word": {
+                "enabled": True, "mode": "color", "text_color": "#38BDF8", "spoken_color": "#F8FAFC",
+                "upcoming_opacity": 0.24, "pop_scale": 103, "y_offset_px": 0,
+                "marker_bg_color": "#EF4444", "marker_text_color": "#FFFFFF",
+                "emphasis_color": "#FACC15", "emphasis_scale": 106,
+            },
+            "outline": {"enabled": False, "color": "#000000", "width": 0.0, "line_join": "round"},
+            "extrusion_3d": {"enabled": False},
+            "shadow": {"enabled": True, "color": "#000000", "opacity": 0.4, "offset_x": 0.0, "offset_y": 2.0, "blur": 6.0},
+            "glow": {"enabled": False},
+            "backdrop": {
+                "mode": "frosted", "scope": "block", "color": "#09090B", "opacity": 0.76, "blur_px": 14,
+                "padding_x": 36, "padding_y": 24, "border_radius": 20, "skew_x": 0.0,
+                "border_color": "#FFFFFF", "border_width": 1.2,
+            },
+            "decorations": {"emoji_enabled": False},
+            "sfx": {"enabled": False, "preset": "soft_tap", "trigger": "per_word", "volume": 0.48, "pitch_variance": 0.08},
+            "layout": {"reference_width": 1920, "reference_height": 1080, "alignment": 5, "anchor": "center", "pos_x": 0.5, "pos_y": 0.52, "safe_margin_x_pct": 10, "safe_margin_y_pct": 10},
+            "motion": {"enter_type": "fade", "exit_type": "fade", "easing": "ease_out_cubic", "duration_ms": 200, "fade_in_ms": 120, "fade_out_ms": 140},
+        },
+    ),
 ]
 
 
-def build_ai_preset_prompt_guide() -> dict[str, Any]:
-    """Return a live schema reference + copy-paste AI prompt auto-derived from style_registry."""
-    sample = {k: v for k, v in STARTER_PRESETS[0].items() if k not in {"slug", "is_builtin"}}
-    prompt_text = (
-        "Generate Fstudio subtitle preset JSON strictly matching schema_version "
-        f'"{PRESET_SCHEMA_VERSION}". Return valid JSON (either a single preset object or a JSON array of presets).\n\n'
-        "Allowed enums (auto-generated from active Fstudio schema):\n"
-        f"{build_schema_enum_summary()}\n\n"
-        "Note: Empty string \"\" values, [] arrays, and false toggles are preserved verbatim as unset in the DB and UI.\n"
-        "Reference example JSON:\n"
+def build_ai_preset_prompt_guide(mode: str = "standard") -> dict[str, Any]:
+    """
+    Return a complete, mode-aware Gemini/LLM designer prompt containing:
+      1. Exact mode rules (Standard 1-10w vs Full-Screen Paragraph)
+      2. Auto-generated Field Reference for EVERY single section, key, type, enum, and numeric min..max range
+      3. Complete all-null JSON blueprint (every key present with null values so AI designs cleanly from scratch)
+    """
+    clean_mode = "paragraph" if str(mode or "").strip().lower() == "paragraph" else "standard"
+    std_preset = next((p for p in STARTER_PRESETS if p.get("slug") == "neon-cyberpunk-pop"), STARTER_PRESETS[0])
+    para_preset = next((p for p in STARTER_PRESETS if p.get("slug") == "full-paragraph-reveal"), STARTER_PRESETS[-1])
+    sample_std = {k: v for k, v in std_preset.items() if k not in {"slug", "is_builtin"}}
+    sample_para = {k: v for k, v in para_preset.items() if k not in {"slug", "is_builtin"}}
+    sample = sample_para if clean_mode == "paragraph" else sample_std
+    null_blueprint = get_null_preset_template(clean_mode)
+    field_guide = build_full_schema_field_guide(clean_mode)
+
+    if clean_mode == "paragraph":
+        mode_header = "FULL-SCREEN PARAGRAPH SUBTITLE PRESET"
+        mode_rules = (
+            "MODE: FULL-SCREEN PARAGRAPH (fills the frame word-by-word for editorial storytelling & DaVinci Resolve scaling).\n"
+            "- MUST set `category` to \"Full Paragraph\" (or include \"Paragraph\" in category).\n"
+            "- MUST set `config.pacing.display_mode` to \"paragraph_reveal\".\n"
+            "- Recommended layout: `config.layout.alignment = 5`, `config.layout.pos_x = 0.5`, `config.layout.pos_y = 0.5`.\n"
+            "- Recommended pacing: `config.pacing.auto_fit_frame = true` (font_size acts as upper cap and shrinks only if text overflows), "
+            "`config.pacing.max_lines = 8..12`, `config.pacing.paragraph_max_words = 40..65`, `config.typography.max_width_pct = 84..94`.\n"
+            "- Recommended alignment: `config.typography.text_align = \"justify\"` or `\"justify_center\"` (or left/center/right).\n"
+            "- Optional keyboard SFX: set `config.sfx.enabled = true` only if the user asks for typing sound; otherwise keep `false`.\n"
+        )
+    else:
+        mode_header = "STANDARD SUBTITLE PRESET (1–10 WORDS / CUE)"
+        mode_rules = (
+            "MODE: STANDARD SUBTITLES / HOOKS (1–10 words per cue positioned at bottom or custom area).\n"
+            "- MUST set `config.pacing.display_mode` to \"chunk\", \"word_by_word\", or \"build_up\" (NEVER \"paragraph_reveal\").\n"
+            "- Keep `config.pacing.max_words_per_line` between 1..10 (usually 2..5) and `config.pacing.max_lines` between 1..4 (usually 1..2).\n"
+            "- Do NOT include the word \"Paragraph\" in `category`.\n"
+            "- Typical bottom subtitle position: `config.layout.alignment = 2`, `config.layout.pos_x = 0.5`, `config.layout.pos_y = 0.82..0.86` "
+            "(or `alignment = 5`, `pos_y = 0.35..0.5` for bold center Hooks/Title Cards).\n"
+        )
+
+    prompt_prefix = (
+        f"You are an expert motion-graphics & typography designer creating a **{mode_header}** JSON for **Fstudio Subtitle Studio v3**.\n"
+        "Fstudio renders your JSON 1:1 on both its live HTML5 Canvas preview and its transparent ProRes 4444 .mov / burned .mp4 exporter.\n\n"
+        f"{mode_rules}\n"
+        "STRICT OUTPUT RULES:\n"
+        f'1. Return ONLY valid JSON matching `schema_version: "{PRESET_SCHEMA_VERSION}"` (a single preset object or a JSON array of presets). No extra commentary or invalid trailing commas.\n'
+        "2. Use the ALL-NULL JSON BLUEPRINT below: fill EVERY visual property needed for the requested design with exact valid values from the Field Reference.\n"
+        "3. For effects or optional sections you intentionally leave OFF (e.g. 3D extrusion, glow, backdrop, emoji, keyboard SFX), set `enabled: false` (or `mode: \"none\"`) and leave their unused sub-fields as `null`.\n"
+        "4. All colors MUST be 6-digit hex strings (`\"#RRGGBB\"`). Stay strictly within every documented enum and min..max range.\n"
+        "5. Ensure high contrast & readability over real video footage (use crisp outline, shadow, glow, or backdrop card where appropriate).\n\n"
+        "============================================================\n"
+        "COMPLETE FSTUDIO FIELD REFERENCE (EVERY SUPPORTED KEY)\n"
+        "============================================================\n"
+        f"{field_guide}\n\n"
+        "============================================================\n"
+        "ALL-NULL JSON BLUEPRINT (FILL VALUES BASED ON USER REQUEST)\n"
+        "============================================================\n"
     )
+
+    blueprint_json = json.dumps(null_blueprint, indent=2, ensure_ascii=False)
+    master_prompt = (
+        f"{prompt_prefix}{blueprint_json}\n\n"
+        "============================================================\n"
+        "USER DESIGN REQUEST (Describe the style you want below):\n"
+        "============================================================\n"
+        "Design a "
+    )
+
     return {
         "schema_version": PRESET_SCHEMA_VERSION,
+        "mode": clean_mode,
         "example_preset": sample,
+        "example_standard": sample_std,
+        "example_paragraph": sample_para,
         "empty_template": get_empty_preset_template(),
-        "ai_prompt_prefix": prompt_text,
+        "null_template": null_blueprint,
+        "field_guide": field_guide,
+        "ai_prompt_prefix": prompt_prefix,
+        "ai_master_prompt": master_prompt,
     }

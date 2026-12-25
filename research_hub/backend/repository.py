@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 import uuid
 from backend.app.core.database import get_connection
-from backend.app.core.path_guard import resolve_safe_path, to_project_rel
+from backend.app.core.path_guard import resolve_safe_path, safe_write_text, to_project_rel
 from .hooks import ensure_research_tables
 
 BACKUP_SUBDIR = ".fstudio_research"
@@ -150,14 +150,7 @@ def delete_item_by_id(item_id: str) -> None:
 
 
 def _atomic_write_text(target: Path, text: str) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex[:6]}.tmp")
-    try:
-        tmp.write_text(text, encoding="utf-8")
-        os.replace(tmp, target)
-    finally:
-        if tmp.exists():
-            tmp.unlink(missing_ok=True)
+    safe_write_text(target, text)
 
 
 def build_research_markdown(project_path: str, items: list[dict[str, Any]]) -> str:

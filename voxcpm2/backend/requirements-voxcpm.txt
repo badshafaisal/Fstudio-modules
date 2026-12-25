@@ -1,0 +1,9 @@
+voxcpm>=2.0.0
+soundfile
+numpy
+huggingface_hub
+einops
+scipy
+tqdm
+pyyaml
+safetensors

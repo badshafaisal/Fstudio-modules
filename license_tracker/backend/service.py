@@ -1,27 +1,24 @@
 """Core business logic for Media License & Copyright Tracker."""
 from datetime import datetime
-import os
 from pathlib import Path
 import re
 from typing import Any
-import uuid
 from fastapi import HTTPException, UploadFile
-from backend.app.core.path_guard import get_projects_root, resolve_safe_path, to_project_rel
+from backend.app.core.path_guard import get_projects_root, resolve_safe_path, safe_write_bytes, to_project_rel
 from backend.app.shared.file_helpers import detect_media_kind
 from .file_ops import (
-    MAX_UPLOAD_BYTES,
     MIME_TO_EXT,
     copy_working_asset,
     download_remote_image,
     file_sha256,
-    next_proof_path,
     sanitize_filename,
     scan_project_media_files,
     unique_path,
     write_upload_atomic,
+    write_upload_with_hash,
 )
-from .metadata_fetcher import resolve_url_metadata
-from .proof_processor import process_and_save_proof_image
+from .metadata_fetcher import normalize_public_url, resolve_url_metadata
+from .proof_processor import save_optimized_proof
 from .timeline_importer import match_timeline_to_rows
 from .repository import (
     ASSETS_SUBDIR,
@@ -48,6 +45,16 @@ from .schemas import (
     RenameAssetRequest,
 )
 from .xlsx_exporter import build_copyright_package_zip
+
+def _rel_file_exists(rel_path: str) -> bool:
+    """Check existence across BOTH default projects root AND mounted external/rclone projects."""
+    if not rel_path:
+        return False
+    try:
+        return resolve_safe_path(rel_path, allow_root=False).is_file()
+    except (HTTPException, OSError):
+        return False
+
 
 def _enrich_row(row: dict[str, Any], project_path: str) -> dict[str, Any]:
     out = dict(row)
@@ -99,11 +106,11 @@ def list_and_reconcile_service(project_path: str, scope: str = "licensed_and_ima
         sha = file_sha256(fpath)
         # Skip working-copy duplicates inside Assets/ that are already tracked in Licensed_Assets/
         if f"/{ASSETS_SUBDIR}/" in f"/{rel}" and any(
-            f"/{LICENSED_SUBDIR}/" in f"/{c.get('rel_path', '')}" and (base / c["rel_path"]).is_file()
+            f"/{LICENSED_SUBDIR}/" in f"/{c.get('rel_path', '')}" and _rel_file_exists(c["rel_path"])
             for c in by_sha.get(sha, [])
         ):
             continue
-        candidates = [c for c in by_sha.get(sha, []) if c["id"] not in matched_row_ids and not (base / c["rel_path"]).is_file()]
+        candidates = [c for c in by_sha.get(sha, []) if c["id"] not in matched_row_ids and not _rel_file_exists(c["rel_path"])]
         if candidates:
             row = candidates[0]
             matched_row_ids.add(row["id"])
@@ -136,7 +143,7 @@ def list_and_reconcile_service(project_path: str, scope: str = "licensed_and_ima
     for r in existing_rows:
         if r["id"] in matched_row_ids:
             continue
-        actual_exists = (base / r["rel_path"]).is_file()
+        actual_exists = _rel_file_exists(r["rel_path"])
         if not actual_exists and not r.get("file_missing"):
             upsert_row({**r, "file_missing": True})
             dirty = True
@@ -176,7 +183,8 @@ def _sync_auto_wayback(merged: dict[str, Any], old_row: dict[str, Any], updates:
     old_wb = str(old_row.get("wayback_url") or "").strip()
     if old_wb and not old_wb.startswith("https://web.archive.org/save/"):
         return  # Preserve user-saved permanent /web/... archive snapshot URL
-    new_src = str(merged.get("source_page_url") or "").strip()
+    new_src = normalize_public_url(str(merged.get("source_page_url") or ""))
+    merged["source_page_url"] = new_src
     merged["wayback_url"] = (
         f"https://web.archive.org/save/{new_src}" if new_src.startswith(("http://", "https://")) else ""
     )
@@ -199,34 +207,6 @@ def update_row_service(row_id: str, payload: LicenseRowUpdate) -> dict[str, Any]
     return {"status": "ok", "row": _enrich_row(saved, saved["project_path"]), "backup": backup}
 
 
-def _save_optimized_proof(
-    proof_file: UploadFile,
-    proof_dir: Path,
-    source_page_url: str,
-    already_stamped: bool = False,
-) -> Path:
-    raw = proof_file.file.read(MAX_UPLOAD_BYTES + 1)
-    if not raw:
-        raise HTTPException(status_code=400, detail="Proof screenshot file is empty.")
-    if len(raw) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="Proof screenshot exceeds 50 MB limit.")
-    dest = next_proof_path(proof_dir, ext=".webp")
-    try:
-        return process_and_save_proof_image(
-            raw_bytes=raw,
-            dest_webp=dest,
-            source_page_url=source_page_url,
-            already_stamped=already_stamped,
-        )
-    except Exception:
-        # Fallback to raw image write if file is an exotic format Pillow cannot decode
-        proof_file.file.seek(0)
-        ext = MIME_TO_EXT.get((proof_file.content_type or "").lower(), ".png")
-        fallback_dest = next_proof_path(proof_dir, ext=ext)
-        write_upload_atomic(proof_file, fallback_dest)
-        return fallback_dest
-
-
 def upload_proof_service(row_id: str, proof_file: UploadFile, already_stamped: bool = False) -> dict[str, Any]:
     row = get_row_by_id(row_id)
     if not row:
@@ -239,7 +219,7 @@ def upload_proof_service(row_id: str, proof_file: UploadFile, already_stamped: b
         old_p = (proof_dir / Path(existing_proof).name).resolve()
         if proof_dir in old_p.parents and old_p.is_file():
             old_p.unlink(missing_ok=True)
-    dest = _save_optimized_proof(
+    dest = save_optimized_proof(
         proof_file=proof_file,
         proof_dir=proof_dir,
         source_page_url=str(row.get("source_page_url") or ""),
@@ -297,33 +277,40 @@ def capture_licensed_asset_service(
     lic_dir = project_licensed_dir(norm_proj, create=True)
     proof_dir = project_proof_dir(norm_proj, create=True)
 
-    if image_file is not None:
-        ext_guess = MIME_TO_EXT.get((image_file.content_type or "").lower(), ".jpg")
-        stem, ext = sanitize_filename(file_name or image_file.filename or "licensed_image.jpg", fallback_stem="licensed_image", fallback_ext=ext_guess)
-        dest_img = unique_path(lic_dir, stem, ext)
-        write_upload_atomic(image_file, dest_img)
-    elif image_download_url.strip():
-        dest_img = download_remote_image(
-            image_download_url=image_download_url,
-            lic_dir=lic_dir,
-            file_name=file_name,
-            source_page_url=source_page_url,
-        )
-    else:
-        raise HTTPException(status_code=400, detail="Provide an image file or a valid image download URL.")
+    try:
+        if image_file is not None:
+            ext_guess = MIME_TO_EXT.get((image_file.content_type or "").lower(), ".jpg")
+            stem, ext = sanitize_filename(file_name or image_file.filename or "licensed_image.jpg", fallback_stem="licensed_image", fallback_ext=ext_guess)
+            dest_img = unique_path(lic_dir, stem, ext)
+            img_bytes, img_sha = write_upload_with_hash(image_file, dest_img)
+        elif image_download_url.strip():
+            dest_img, img_bytes, img_sha = download_remote_image(
+                image_download_url=image_download_url,
+                lic_dir=lic_dir,
+                file_name=file_name,
+                source_page_url=source_page_url,
+            )
+        else:
+            raise HTTPException(status_code=400, detail="Provide an image file or a valid image download URL.")
 
-    proof_name = ""
-    if proof_file is not None:
-        proof_dest = _save_optimized_proof(
-            proof_file=proof_file,
-            proof_dir=proof_dir,
-            source_page_url=source_page_url,
-            already_stamped=proof_already_stamped,
-        )
-        proof_name = proof_dest.name
+        proof_name = ""
+        if proof_file is not None:
+            proof_dest = save_optimized_proof(
+                proof_file=proof_file,
+                proof_dir=proof_dir,
+                source_page_url=source_page_url,
+                already_stamped=proof_already_stamped,
+            )
+            proof_name = proof_dest.name
+    except HTTPException:
+        raise
+    except OSError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Storage write error on '{norm_proj}': {exc}. Verify your drive / rclone Google Drive mount is writable.",
+        ) from exc
 
     rel_img = to_project_rel(dest_img)
-    img_sha = file_sha256(dest_img)
 
     # Deduplicate: if exact same image SHA-256 already exists in Licensed_Assets/, update that row & remove duplicate file
     existing_same = next(
@@ -334,7 +321,7 @@ def capture_licensed_asset_service(
             and not r.get("file_missing")
             and f"/{LICENSED_SUBDIR}/" in f"/{r.get('rel_path', '')}"
             and r.get("rel_path") != rel_img
-            and (base / r["rel_path"]).is_file()
+            and _rel_file_exists(r["rel_path"])
         ),
         None,
     )
@@ -380,7 +367,11 @@ def capture_licensed_asset_service(
         return {"status": "ok", "deduplicated": True, "row": _enrich_row(saved, norm_proj), "backup": backup}
 
     # Ensure a working copy also exists in Assets/ for video editing (visible in Media Bin)
-    working_asset_rel = copy_working_asset(project_dir, base, dest_img, img_sha)
+    # Uses in-memory bytes (zero FUSE re-read / zero chmod) and never crashes the saved license row on transient Drive error.
+    try:
+        working_asset_rel = copy_working_asset(project_dir, base, dest_img, img_sha, raw_bytes=img_bytes)
+    except OSError:
+        working_asset_rel = ""
 
     saved = upsert_row({
         "project_path": norm_proj,
@@ -514,17 +505,11 @@ def export_package_service(payload: ExportPackageRequest) -> tuple[bytes, str, s
     saved_rel = ""
     if payload.save_to_exports:
         exports_dir = (project_dir / "06_Exports").resolve()
-        if base in exports_dir.parents:
+        if project_dir in exports_dir.parents:
             exports_dir.mkdir(parents=True, exist_ok=True)
             out_path = exports_dir / zip_name
-            tmp = out_path.with_name(f".{zip_name}.{uuid.uuid4().hex[:6]}.tmp")
-            try:
-                tmp.write_bytes(zip_bytes)
-                os.replace(tmp, out_path)
-                saved_rel = to_project_rel(out_path)
-            finally:
-                if tmp.exists():
-                    tmp.unlink(missing_ok=True)
+            safe_write_bytes(out_path, zip_bytes)
+            saved_rel = to_project_rel(out_path)
 
     return zip_bytes, zip_name, saved_rel
 
@@ -539,14 +524,14 @@ def resolve_url_service(raw_url: str) -> dict[str, Any]:
 def check_duplicate_url_service(project_path: str, url: str) -> dict[str, Any]:
     project_dir = resolve_safe_path(project_path, allow_root=False)
     norm_proj = to_project_rel(project_dir)
-    clean = str(url or "").strip().rstrip("/").lower()
+    clean = normalize_public_url(url).rstrip("/").lower()
     if not clean:
         return {"duplicate": False, "matches": []}
     rows = list_project_rows(norm_proj)
     matches = [
         {"id": r["id"], "file_name": r["file_name"], "license_status": r["license_status"]}
         for r in rows
-        if str(r.get("source_page_url") or "").strip().rstrip("/").lower() == clean
+        if normalize_public_url(str(r.get("source_page_url") or "")).rstrip("/").lower() == clean
     ]
     return {"duplicate": len(matches) > 0, "matches": matches}
 

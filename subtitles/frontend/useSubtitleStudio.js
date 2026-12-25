@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { API_URL } from '@fstudio/sdk'
 import {
+  isParagraphPreset,
+  regroupSegmentsAsParagraphs,
+  regroupSegmentsByWordCount,
+} from './paragraphLayout.js'
+import { preloadSfxSelection } from './sfxPreview.js'
+import {
   cloneRawStyle,
   collectAllFiles,
   collectSubtitleFolders,
@@ -30,15 +36,27 @@ async function registerCustomFontFaces(fonts) {
 export function useSubtitleStudio({ currentProject, droppedFile, onRefreshProjects, onNotify }) {
   const seenCompletedRef = useRef(new Set())
   const jobsInitRef = useRef(false)
+  // Independent remembered preset & word-count per mode so Standard & Paragraph never conflict
+  const standardPresetIdRef = useRef(null)
+  const paragraphPresetIdRef = useRef(null)
+  const standardMaxWordsRef = useRef(4)
+  const paragraphMaxWordsRef = useRef(65)
 
   const [status, setStatus] = useState(null)
   const [styleSchema, setStyleSchema] = useState(null)
   const [presets, setPresets] = useState([])
   const [fonts, setFonts] = useState([])
+  const [sfxLibrary, setSfxLibrary] = useState({
+    folder: 'data/sound_effects',
+    builtins: [],
+    files: [],
+    packs: [],
+  })
   const [jobs, setJobs] = useState([])
   const [error, setError] = useState('')
 
-  // Transcribe Form Controls
+  // 2-Mode Subtitle Studio: 'standard' (1-10w classic bottom) | 'paragraph' (full-screen justified reveal)
+  const [studioMode, setStudioMode] = useState('standard')
   const [sourceFile, setSourceFile] = useState(null)
   const [mediaMeta, setMediaMeta] = useState(null)
   const [probingMeta, setProbingMeta] = useState(false)
@@ -60,6 +78,8 @@ export function useSubtitleStudio({ currentProject, droppedFile, onRefreshProjec
   const [draftDirty, setDraftDirty] = useState(false)
   const [savingDraft, setSavingDraft] = useState(false)
   const [reExportMode, setReExportMode] = useState('both')
+  const [embedSfx, setEmbedSfx] = useState(true)
+  const [exportSfxSeparate, setExportSfxSeparate] = useState(false)
   const [reExporting, setReExporting] = useState(false)
   const [currentTime, setCurrentTime] = useState(0)
   const [seekTarget, setSeekTarget] = useState(null)
@@ -142,6 +162,11 @@ export function useSubtitleStudio({ currentProject, droppedFile, onRefreshProjec
       setSelectedCueId(loaded?.segments?.[0]?.id || '')
       setDraftDirty(false)
       setCurrentTime(0)
+      if (loaded) {
+        const isParaDraft = loaded.style?.pacing?.display_mode === 'paragraph_reveal'
+        setStudioMode(isParaDraft ? 'paragraph' : 'standard')
+        setMaxWords((prev) => (isParaDraft ? (prev >= 16 ? prev : 65) : (prev <= 10 ? prev : 4)))
+      }
     } catch (err) {
       setError(err.message)
     }
@@ -149,19 +174,25 @@ export function useSubtitleStudio({ currentProject, droppedFile, onRefreshProjec
 
   const refreshData = useCallback(async () => {
     try {
-      const [stRes, scRes, prRes, fnRes, jbRes] = await Promise.all([
+      const [stRes, scRes, prRes, fnRes, sfxRes, jbRes] = await Promise.all([
         fetch(`${API_URL}/api/subtitles/status`),
         fetch(`${API_URL}/api/subtitles/style-schema`),
         fetch(`${API_URL}/api/subtitles/presets`),
         fetch(`${API_URL}/api/subtitles/fonts`),
+        fetch(`${API_URL}/api/subtitles/sfx/library`),
         fetch(`${API_URL}/api/subtitles/jobs`),
       ])
       if (stRes.ok) setStatus(await stRes.json())
       if (scRes.ok) setStyleSchema(await scRes.json())
+      if (sfxRes.ok) setSfxLibrary(await sfxRes.json())
       if (prRes.ok) {
         const list = (await prRes.json()).presets || []
         setPresets(list)
-        setSelectedPresetId((prev) => prev ?? list[0]?.id ?? null)
+        setSelectedPresetId((prev) => {
+          if (prev != null && list.some((p) => p.id === prev)) return prev
+          const firstStd = list.find((p) => !isParagraphPreset(p))
+          return firstStd?.id ?? list[0]?.id ?? null
+        })
       }
       if (fnRes.ok) {
         const fList = (await fnRes.json()).fonts || []
@@ -181,7 +212,12 @@ export function useSubtitleStudio({ currentProject, droppedFile, onRefreshProjec
             if (j.status === 'completed' && !seenCompletedRef.current.has(j.job_id)) {
               seenCompletedRef.current.add(j.job_id)
               onRefreshProjects?.()
-              const parts = [j.srt_file ? '.srt' : '', j.mov_file ? 'Alpha .mov' : ''].filter(Boolean)
+              const parts = [
+                j.srt_file ? '.srt' : '',
+                j.mov_file ? 'Alpha .mov' : '',
+                j.mp4_file ? '.mp4' : '',
+                j.sfx_file ? 'SFX .wav' : '',
+              ].filter(Boolean)
               onNotify?.(`Subtitles ready (${parts.join(' + ') || 'draft'}): ${j.title}`, 'success')
               if (j.draft_path) loadDraftByPath(j.draft_path)
             }
@@ -220,9 +256,84 @@ export function useSubtitleStudio({ currentProject, droppedFile, onRefreshProjec
   const handleApplyPreset = useCallback((preset) => {
     setSelectedPresetId(preset.id)
     const cfg = { ...cloneRawStyle(preset.config), preset_id: preset.id, preset_name: preset.name }
+    const isPara = isParagraphPreset(preset)
+    setStudioMode(isPara ? 'paragraph' : 'standard')
+    if (isPara) {
+      paragraphPresetIdRef.current = preset.id
+      const pCap = Number(cfg.pacing?.paragraph_max_words || 65)
+      const normCap = pCap >= 55 ? 65 : pCap >= 45 ? 50 : pCap >= 35 ? 40 : 30
+      paragraphMaxWordsRef.current = normCap
+      setMaxWords((prev) => (prev >= 16 ? prev : normCap))
+    } else {
+      standardPresetIdRef.current = preset.id
+      setMaxWords(standardMaxWordsRef.current)
+    }
     setDraft((prev) => (prev ? { ...prev, style: cfg } : prev))
     setDraftDirty(true)
   }, [])
+
+  const handleSetMaxWords = useCallback(
+    (val) => {
+      const n = Number(val)
+      if (Number.isFinite(n)) {
+        if (studioMode === 'paragraph') paragraphMaxWordsRef.current = n
+        else standardMaxWordsRef.current = n
+      }
+      setMaxWords(val)
+    },
+    [studioMode]
+  )
+
+  const handleSwitchStudioMode = useCallback(
+    (nextMode) => {
+      if (nextMode !== 'standard' && nextMode !== 'paragraph') return
+      if (nextMode === studioMode) return
+      // Remember current mode's preset & word count before switching
+      if (studioMode === 'paragraph') {
+        if (selectedPresetId) paragraphPresetIdRef.current = selectedPresetId
+        if (maxWords >= 16) paragraphMaxWordsRef.current = maxWords
+      } else {
+        if (selectedPresetId) standardPresetIdRef.current = selectedPresetId
+        if (maxWords <= 10) standardMaxWordsRef.current = maxWords
+      }
+
+      setStudioMode(nextMode)
+      const wantPara = nextMode === 'paragraph'
+      const rememberedId = wantPara ? paragraphPresetIdRef.current : standardPresetIdRef.current
+      const matchingPreset =
+        (rememberedId && presets.find((p) => p.id === rememberedId && (wantPara ? isParagraphPreset(p) : !isParagraphPreset(p)))) ||
+        presets.find((p) => (wantPara ? isParagraphPreset(p) : !isParagraphPreset(p))) ||
+        null
+      const nextWords = wantPara ? paragraphMaxWordsRef.current : standardMaxWordsRef.current
+      setMaxWords(nextWords)
+      if (matchingPreset) {
+        setSelectedPresetId(matchingPreset.id)
+        if (wantPara) paragraphPresetIdRef.current = matchingPreset.id
+        else standardPresetIdRef.current = matchingPreset.id
+      }
+      setDraft((prev) => {
+        if (!prev) return prev
+        const nextStyle = matchingPreset
+          ? { ...cloneRawStyle(matchingPreset.config), preset_id: matchingPreset.id, preset_name: matchingPreset.name }
+          : prev.style
+        const nextSegs = wantPara
+          ? regroupSegmentsAsParagraphs(prev.segments, nextWords)
+          : regroupSegmentsByWordCount(prev.segments, nextWords)
+        if (nextSegs[0]?.id) setSelectedCueId(nextSegs[0].id)
+        return { ...prev, style: nextStyle, segments: nextSegs }
+      })
+      if (draft) {
+        setDraftDirty(true)
+        onNotify?.(
+          wantPara
+            ? 'Switched to Full-Screen Paragraph mode'
+            : `Switched to Standard Subtitles (${nextWords} words/cue)`,
+          'info'
+        )
+      }
+    },
+    [draft, maxWords, onNotify, presets, selectedPresetId, studioMode]
+  )
 
   const handleUpdateStyle = useCallback((nextStyle) => {
     const clean = cloneRawStyle(nextStyle)
@@ -329,6 +440,65 @@ export function useSubtitleStudio({ currentProject, droppedFile, onRefreshProjec
     [onNotify, refreshData]
   )
 
+  const handleUploadSfx = useCallback(
+    async (files) => {
+      const fd = new FormData()
+      for (const f of files || []) fd.append('files', f)
+      const res = await fetch(`${API_URL}/api/subtitles/sfx/upload`, { method: 'POST', body: fd })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(formatApiError(data, 'Sound effect upload failed'))
+      if (data.library) setSfxLibrary(data.library)
+      const cnt = data.uploaded?.length || 1
+      onNotify?.(`Added ${cnt} sound effect${cnt === 1 ? '' : 's'} to Master Sound Library`, 'success')
+      return data
+    },
+    [onNotify]
+  )
+
+  const handleDeleteSfx = useCallback(
+    async (filename) => {
+      const res = await fetch(`${API_URL}/api/subtitles/sfx/file/${encodeURIComponent(filename)}`, {
+        method: 'DELETE',
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(formatApiError(data, 'Could not delete sound effect'))
+      if (data.library) setSfxLibrary(data.library)
+      onNotify?.(`Deleted "${filename}" from Master Sound Library`, 'info')
+      return data
+    },
+    [onNotify]
+  )
+
+  const handleSaveSfxPack = useCallback(
+    async ({ id = null, name, items }) => {
+      const res = await fetch(`${API_URL}/api/subtitles/sfx/packs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, name, items }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(formatApiError(data, 'Could not save sound pack'))
+      if (data.library) setSfxLibrary(data.library)
+      onNotify?.(`Saved Sound Pack "${data.pack?.name || name}"`, 'success')
+      return data
+    },
+    [onNotify]
+  )
+
+  const handleDeleteSfxPack = useCallback(
+    async (packId) => {
+      const res = await fetch(`${API_URL}/api/subtitles/sfx/packs/${encodeURIComponent(packId)}`, {
+        method: 'DELETE',
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(formatApiError(data, 'Could not delete sound pack'))
+      if (data.library) setSfxLibrary(data.library)
+      onNotify?.('Deleted Sound Pack', 'info')
+      return data
+    },
+    [onNotify]
+  )
+
   const handleTranscribe = useCallback(
     async (e) => {
       e?.preventDefault()
@@ -353,6 +523,8 @@ export function useSubtitleStudio({ currentProject, droppedFile, onRefreshProjec
             export_mode: exportMode,
             alpha_codec: alphaCodec,
             render_engine: renderEngine,
+            embed_sfx: embedSfx,
+            export_sfx_separate: exportSfxSeparate,
             canvas_width: mediaMeta?.is_video ? mediaMeta.width : ratio.w,
             canvas_height: mediaMeta?.is_video ? mediaMeta.height : ratio.h,
             fps: mediaMeta?.is_video ? mediaMeta.fps : 30,
@@ -369,7 +541,7 @@ export function useSubtitleStudio({ currentProject, droppedFile, onRefreshProjec
         setSubmitting(false)
       }
     },
-    [activeStyle, alphaCodec, currentProject?.path, exportMode, language, maxWords, mediaMeta, model, outputStem, ratioKey, refreshData, renderEngine, selectedPresetId, sourceFile, targetFolder]
+    [activeStyle, alphaCodec, currentProject?.path, embedSfx, exportMode, exportSfxSeparate, language, maxWords, mediaMeta, model, outputStem, ratioKey, refreshData, renderEngine, selectedPresetId, sourceFile, targetFolder]
   )
 
   const handleSaveDraft = useCallback(async () => {
@@ -409,6 +581,8 @@ export function useSubtitleStudio({ currentProject, droppedFile, onRefreshProjec
           export_mode: reExportMode,
           alpha_codec: alphaCodec,
           render_engine: renderEngine,
+          embed_sfx: embedSfx,
+          export_sfx_separate: exportSfxSeparate,
           timeline_mode: draft.timeline_mode || 'full_sync',
           render_ranges: draft.render_ranges || [],
         }),
@@ -422,7 +596,7 @@ export function useSubtitleStudio({ currentProject, droppedFile, onRefreshProjec
     } finally {
       setReExporting(false)
     }
-  }, [alphaCodec, currentProject?.path, draft, draftPath, outputStem, reExportMode, refreshData, renderEngine, targetFolder])
+  }, [alphaCodec, currentProject?.path, draft, draftPath, embedSfx, exportSfxSeparate, outputStem, reExportMode, refreshData, renderEngine, targetFolder])
 
   // Cue mutation helpers
   const mutateDraft = useCallback((fn) => {
@@ -518,6 +692,135 @@ export function useSubtitleStudio({ currentProject, droppedFile, onRefreshProjec
     [mutateDraft]
   )
 
+  const handlePaintWordMarker = useCallback(
+    (cueId, startIdx, endIdx, markerOpts) => {
+      const lo = Math.min(startIdx, endIdx)
+      const hi = Math.max(startIdx, endIdx)
+      mutateDraft((prev) => ({
+        ...prev,
+        segments: prev.segments.map((s) => {
+          if (s.id !== cueId) return s
+          const targetColor = String(markerOpts?.marker_color || '#FACC15').toUpperCase()
+          const targetStyle = String(markerOpts?.marker_style || 'box')
+          const targetTextCol = String(markerOpts?.marker_text_color || '')
+          const singleToggleOff =
+            lo === hi &&
+            s.words?.[lo]?.marker &&
+            String(s.words[lo].marker_color || '').toUpperCase() === targetColor &&
+            String(s.words[lo].marker_style || 'box') === targetStyle
+          const words = (s.words || []).map((w, i) => {
+            if (i < lo || i > hi) return w
+            if (singleToggleOff) {
+              return { ...w, marker: false, marker_color: '', marker_text_color: '', marker_style: '' }
+            }
+            return {
+              ...w,
+              highlight: false,
+              emphasis: false,
+              marker: true,
+              marker_color: targetColor,
+              marker_text_color: targetTextCol,
+              marker_style: targetStyle,
+            }
+          })
+          return { ...s, words }
+        }),
+      }))
+    },
+    [mutateDraft]
+  )
+
+  const handleRegroupParagraphs = useCallback(() => {
+    if (!draft?.segments?.length) return
+    const cap = Math.max(16, Number(maxWords >= 16 ? maxWords : draft.style?.pacing?.paragraph_max_words || 65))
+    const nextSegs = regroupSegmentsAsParagraphs(draft.segments, cap)
+    mutateDraft((prev) => ({ ...prev, segments: nextSegs }))
+    if (nextSegs[0]?.id) setSelectedCueId(nextSegs[0].id)
+    onNotify?.(`Grouped into ${nextSegs.length} paragraph cue(s)`, 'success')
+  }, [draft, maxWords, mutateDraft, onNotify])
+
+  const handleRegroupWordCount = useCallback(
+    (count) => {
+      const safe = Math.max(1, Math.min(10, Number(count || 4)))
+      standardMaxWordsRef.current = safe
+      setMaxWords(safe)
+      if (!draft?.segments?.length) return
+      const nextSegs = regroupSegmentsByWordCount(draft.segments, safe)
+      mutateDraft((prev) => ({ ...prev, segments: nextSegs }))
+      if (nextSegs[0]?.id) setSelectedCueId(nextSegs[0].id)
+      onNotify?.(`Split into ${nextSegs.length} lines (${safe} word${safe === 1 ? '' : 's'}/cue)`, 'success')
+    },
+    [draft, mutateDraft, onNotify]
+  )
+
+  const handleMergeWithNext = useCallback(
+    (cueId) => {
+      mutateDraft((prev) => {
+        const idx = prev.segments.findIndex((s) => s.id === cueId)
+        if (idx < 0 || idx >= prev.segments.length - 1) return prev
+        const a = prev.segments[idx]
+        const b = prev.segments[idx + 1]
+        const mergedWords = [...(a.words || []), ...(b.words || [])]
+        const merged = {
+          ...a,
+          end: Math.max(Number(a.end || 0), Number(b.end || 0)),
+          text: mergedWords.length ? mergedWords.map((w) => w.text).join(' ') : `${a.text} ${b.text}`.trim(),
+          words: mergedWords,
+        }
+        return { ...prev, segments: [...prev.segments.slice(0, idx), merged, ...prev.segments.slice(idx + 2)] }
+      })
+    },
+    [mutateDraft]
+  )
+
+  const handleToggleQuickSfx = useCallback(() => {
+    mutateDraft((prev) => {
+      const curSfx = prev.style?.sfx || {}
+      return {
+        ...prev,
+        style: {
+          ...prev.style,
+          sfx: {
+            preset: 'mech_thock',
+            trigger: 'per_word',
+            volume: 0.55,
+            pitch_variance: 0.08,
+            ...curSfx,
+            enabled: !curSfx.enabled,
+          },
+        },
+      }
+    })
+  }, [mutateDraft])
+
+  const handleUpdateSfx = useCallback(
+    (patch) => {
+      mutateDraft((prev) => {
+        const curSfx = prev.style?.sfx || {}
+        return {
+          ...prev,
+          style: {
+            ...prev.style,
+            sfx: {
+              preset: 'mech_thock',
+              trigger: 'per_word',
+              volume: 0.55,
+              pitch_variance: 0.08,
+              ...curSfx,
+              ...patch,
+            },
+          },
+        }
+      })
+    },
+    [mutateDraft]
+  )
+
+  useEffect(() => {
+    const presetId = draft?.style?.sfx?.preset
+    if (presetId) preloadSfxSelection(presetId, sfxLibrary)
+  }, [draft?.style?.sfx?.preset, sfxLibrary])
+
   const handleUpdateSegmentText = useCallback(
     (cueId, nextText) => {
       const cleaned = nextText.trim()
@@ -539,6 +842,9 @@ export function useSubtitleStudio({ currentProject, droppedFile, onRefreshProjec
               highlight: Boolean(prevW[i]?.highlight),
               emphasis: Boolean(prevW[i]?.emphasis),
               marker: Boolean(prevW[i]?.marker),
+              marker_color: prevW[i]?.marker_color || '',
+              marker_text_color: prevW[i]?.marker_text_color || '',
+              marker_style: prevW[i]?.marker_style || '',
             })),
           }
         }),
@@ -553,21 +859,25 @@ export function useSubtitleStudio({ currentProject, droppedFile, onRefreshProjec
   }, [allFiles, draft?.source_path, sourceFile])
 
   return {
-    status, styleSchema, presets, presetsById, fonts, jobs, error, setError,
+    status, styleSchema, presets, presetsById, fonts, sfxLibrary, jobs, error, setError,
+    studioMode, handleSwitchStudioMode,
     sourceFile, setSourceFile, mediaMeta, probingMeta, mediaFiles, draftFiles, subtitleFolders,
     model, setModel, language, setLanguage, exportMode, setExportMode,
     alphaCodec, setAlphaCodec, renderEngine, setRenderEngine, ratioKey, setRatioKey,
-    maxWords, setMaxWords, targetFolder, setTargetFolder, outputStem, setOutputStem,
+    maxWords, setMaxWords: handleSetMaxWords, targetFolder, setTargetFolder, outputStem, setOutputStem,
     submitting, selectedPresetId, activeStyle,
-    draftPath, draft, draftDirty, savingDraft, reExportMode, setReExportMode, reExporting,
+    draftPath, draft, draftDirty, savingDraft, reExportMode, setReExportMode,
+    embedSfx, setEmbedSfx, exportSfxSeparate, setExportSfxSeparate, reExporting,
     currentTime, setCurrentTime, seekTarget, setSeekTarget,
     selectedCueId, setSelectedCueId, dragScope, setDragScope, matchedDraftSource,
     loadDraftByPath, handleApplyPreset, handleUpdateStyle,
     handleSavePreset, handleDuplicatePreset, handleDeletePreset,
     handleImportPresetsJson, handleToggleFavorite, handleRestoreRevision, handleUploadFont,
+    handleUploadSfx, handleDeleteSfx, handleSaveSfxPack, handleDeleteSfxPack,
     handleTranscribe, handleSaveDraft, handleReExport,
     mutateDraft, updateCue, updateCueOverride, handleCanvasDragPosition,
-    handleAddHook, handleCycleWordStyle, handleUpdateSegmentText,
+    handleAddHook, handleCycleWordStyle, handlePaintWordMarker,
+    handleRegroupParagraphs, handleRegroupWordCount, handleMergeWithNext, handleToggleQuickSfx, handleUpdateSfx, handleUpdateSegmentText,
     handleCancelJob: async (id) => {
       await fetch(`${API_URL}/api/subtitles/cancel/${encodeURIComponent(id)}`, { method: 'POST' }).catch(() => {})
       refreshData()

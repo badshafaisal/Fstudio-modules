@@ -12,7 +12,7 @@ import {
   Panel,
 } from '@fstudio/sdk'
 import ProofUploadSlot from './ProofUploadSlot.jsx'
-import { CHANGE_CHIPS, LICENSE_PRESETS, isDirectImageLink, todayIso } from './licenseConstants.js'
+import { CHANGE_CHIPS, LICENSE_PRESETS, isDirectImageLink, normalizeWebUrl, todayIso } from './licenseConstants.js'
 
 const RISKY_RE =
   /\b(by-sa|by-nc|by-nd|sharealike|share-alike|noncommercial|non-commercial|no\s*derivatives?|possibly\s+restricted|all\s+rights\s+reserved|copyrighted)\b/i
@@ -106,7 +106,7 @@ export default function DualUploadZone({
   }
 
   const runDuplicateCheck = async (url) => {
-    const clean = String(url || '').trim()
+    const clean = normalizeWebUrl(url)
     if (!onCheckDuplicateUrl || !clean.startsWith('http')) {
       setDupMatches([])
       return
@@ -116,8 +116,9 @@ export default function DualUploadZone({
   }
 
   const handleAutoFill = async () => {
-    const raw = sourcePageUrl.trim()
+    const raw = normalizeWebUrl(sourcePageUrl)
     if (!raw) return
+    setSourcePageUrl(raw)
     setResolving(true)
     setFormErr('')
     setFormWarn('')
@@ -129,15 +130,41 @@ export default function DualUploadZone({
       if (meta.license_type) setLicenseType(meta.license_type)
       if (meta.author) setAuthor(meta.author)
       if (meta.attribution_text) setAttributionText(meta.attribution_text)
-      if (meta.image_download_url) setImageDownloadUrl(meta.image_download_url)
+      // Only auto-set imageDownloadUrl if user hasn't already dropped/selected a local image file
+      if (meta.image_download_url && !imageFile) setImageDownloadUrl(meta.image_download_url)
       if (meta.suggested_filename && !fileName) setFileName(meta.suggested_filename)
       if (meta.download_date) setDownloadDate(meta.download_date)
       if (meta.warning) setFormWarn(meta.warning)
+      else if (!imageFile && !meta.image_download_url) {
+        setFormWarn('Website URL loaded! Drop or Paste the image on the left if this site does not expose an auto-downloadable image.')
+      }
       await runDuplicateCheck(finalUrl)
     } catch (err) {
       setFormErr(err.message)
     } finally {
       setResolving(false)
+    }
+  }
+
+  const handlePasteImage = async (e) => {
+    e?.stopPropagation?.()
+    if (!navigator.clipboard?.read) {
+      setFormErr('Click the Image box and press Ctrl+V to paste an image.')
+      return
+    }
+    try {
+      const items = await navigator.clipboard.read()
+      for (const item of items) {
+        const imgType = item.types.find((t) => t.startsWith('image/'))
+        if (imgType) {
+          const blob = await item.getType(imgType)
+          pickImageForLicensed(new File([blob], `licensed_${Date.now()}.png`, { type: imgType }))
+          return
+        }
+      }
+      setFormErr('No image found in clipboard. Right-click an image → "Copy image", then click Paste.')
+    } catch {
+      setFormErr('Click the Image box and press Ctrl+V to paste.')
     }
   }
 
@@ -175,8 +202,9 @@ export default function DualUploadZone({
 
   const handleSaveLicensed = async (e) => {
     e.preventDefault()
+    const cleanPageUrl = normalizeWebUrl(sourcePageUrl)
     if (!imageFile && !imageDownloadUrl.trim()) {
-      setFormErr('Drop/select an image file (or auto-fill a Wikimedia/LOC page URL with downloadable image).')
+      setFormErr('Drop, browse, or Paste an image on the left — or Auto-Fill a webpage that exposes an image.')
       return
     }
     setSaving(true)
@@ -187,14 +215,14 @@ export default function DualUploadZone({
         proofFile,
         fileName: fileName.trim(),
         videoTime: videoTime.trim(),
-        sourcePageUrl: sourcePageUrl.trim(),
+        sourcePageUrl: cleanPageUrl,
         originalSource: originalSource.trim(),
         licenseType: licenseType.trim(),
         downloadDate: downloadDate.trim() || todayIso(),
         author: author.trim(),
         changesMade: changesMade.trim(),
         attributionText: attributionText.trim(),
-        imageDownloadUrl: imageDownloadUrl.trim(),
+        imageDownloadUrl: imageFile ? '' : imageDownloadUrl.trim(),
       })
       resetLicensedForm()
     } catch (err) {
@@ -301,24 +329,40 @@ export default function DualUploadZone({
             {/* Left Slots: Image + Proof */}
             <div className="lg:col-span-4 grid grid-cols-2 gap-2">
               <DropZone
-                onClick={() => licensedImgInputRef.current?.click()}
+                tabIndex={0}
+                onPaste={(e) => {
+                  const item = Array.from(e.clipboardData?.items || []).find((i) => i.type.startsWith('image/'))
+                  if (item) {
+                    e.preventDefault()
+                    pickImageForLicensed(item.getAsFile())
+                  }
+                }}
                 onDragOver={(e) => e.preventDefault()}
                 onDrop={(e) => {
                   e.preventDefault()
                   const f = e.dataTransfer.files?.[0]
                   if (f) pickImageForLicensed(f)
                 }}
-                className="p-2.5 flex flex-col items-center justify-center text-center cursor-pointer min-h-[112px]"
+                className="p-2.5 flex flex-col items-center justify-center text-center min-h-[112px] focus:outline-none focus:border-accent"
               >
                 {imagePreview ? (
-                  <img src={imagePreview} alt="Asset" className="max-h-20 rounded-[var(--radius-xs)] object-contain" />
+                  <img src={imagePreview} alt="Asset" className="max-h-14 rounded-[var(--radius-xs)] object-contain mb-1" />
+                ) : imageDownloadUrl ? (
+                  <img src={imageDownloadUrl} alt="Asset" className="max-h-14 rounded-[var(--radius-xs)] object-contain mb-1" />
                 ) : (
-                  <>
-                    <UploadCloud className="w-4 h-4 text-ink-muted mb-1" />
-                    <span className="text-[10.5px] font-medium text-ink">Image File</span>
-                    <span className="text-[9.5px] text-ink-muted">Drop or Browse</span>
-                  </>
+                  <UploadCloud className="w-4 h-4 text-ink-muted mb-1" />
                 )}
+                <span className="text-[10.5px] font-medium text-ink">
+                  {imageFile ? 'Image Ready ✓' : imageDownloadUrl ? 'From Page URL ✓' : 'Image File'}
+                </span>
+                <div className="flex items-center gap-1 mt-1.5">
+                  <Button size="xs" variant="secondary" onClick={handlePasteImage}>
+                    Paste
+                  </Button>
+                  <Button size="xs" variant="subtle" onClick={() => licensedImgInputRef.current?.click()}>
+                    File
+                  </Button>
+                </div>
                 <input
                   ref={licensedImgInputRef}
                   type="file"
@@ -342,14 +386,14 @@ export default function DualUploadZone({
 
             {/* Right Metadata Grid (Every Row Strictly Baseline-Aligned) */}
             <div className="lg:col-span-8 space-y-2.5">
-              <FormField label="Source Page URL" hint="Website page where license is shown (not bare .jpg)">
+              <FormField label="Source Page URL" hint="Any website page URL (not bare .jpg)">
                 <Input
                   size="xs"
                   mono
                   value={sourcePageUrl}
                   onChange={(e) => setSourcePageUrl(e.target.value)}
                   onBlur={() => runDuplicateCheck(sourcePageUrl)}
-                  placeholder="https://commons.wikimedia.org/wiki/File:... or any website page URL"
+                  placeholder="Paste ANY website URL (news, archive, blog, Wikimedia, LOC…)"
                   className="flex-1 min-w-0"
                 />
                 <Button

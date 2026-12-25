@@ -1,5 +1,9 @@
-import { AlertCircle, CheckCircle2, Loader2, XCircle } from 'lucide-react'
-import { Badge, Button, IconButton, ProgressBar } from '@fstudio/sdk'
+import { AlertCircle, CheckCircle2, Download, Loader2, XCircle } from 'lucide-react'
+import { API_URL, Badge, Button, IconButton, ProgressBar } from '@fstudio/sdk'
+
+function downloadUrl(relPath) {
+  return `${API_URL}/api/subtitles/download?path=${encodeURIComponent(relPath)}`
+}
 
 export default function SubtitleQueue({ jobs, onLoadDraft, onCancelJob, onClearJobs }) {
   if (!jobs?.length) return null
@@ -19,8 +23,8 @@ export default function SubtitleQueue({ jobs, onLoadDraft, onCancelJob, onClearJ
         )}
       </div>
 
-      <div className="space-y-1 max-h-[96px] studio-scroll pr-0.5">
-        {jobs.slice(0, 5).map((job) => {
+      <div className="space-y-1 max-h-[112px] studio-scroll pr-0.5">
+        {jobs.slice(0, 6).map((job) => {
           const running = ['queued', 'waiting', 'extracting', 'transcribing', 'exporting', 'rendering'].includes(
             job.status
           )
@@ -29,7 +33,7 @@ export default function SubtitleQueue({ jobs, onLoadDraft, onCancelJob, onClearJ
               key={job.job_id}
               className="rounded-[var(--radius-xs)] border border-line-subtle bg-input px-2.5 py-1.5 space-y-1"
             >
-              <div className="flex items-center justify-between gap-2 text-[11px]">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                 <div className="flex items-center gap-1.5 min-w-0">
                   {job.status === 'completed' ? (
                     <CheckCircle2 className="w-3 h-3 text-accent shrink-0" />
@@ -48,16 +52,54 @@ export default function SubtitleQueue({ jobs, onLoadDraft, onCancelJob, onClearJ
                   )}
                 </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex flex-wrap items-center gap-1 shrink-0">
                   {job.srt_file && (
-                    <Badge tone="accent" mono size="xxs">
-                      SRT
-                    </Badge>
+                    <a
+                      href={downloadUrl(job.srt_file)}
+                      download
+                      title="Download .srt subtitle file"
+                      className="inline-flex items-center gap-0.5"
+                    >
+                      <Badge tone="accent" mono size="xxs" className="hover:opacity-85 cursor-pointer">
+                        <Download className="w-2.5 h-2.5" /> SRT
+                      </Badge>
+                    </a>
                   )}
                   {job.mov_file && (
-                    <Badge tone="purple" mono size="xxs">
-                      ALPHA .MOV
-                    </Badge>
+                    <a
+                      href={downloadUrl(job.mov_file)}
+                      download
+                      title="Download Transparent Alpha .mov"
+                      className="inline-flex items-center gap-0.5"
+                    >
+                      <Badge tone="purple" mono size="xxs" className="hover:opacity-85 cursor-pointer">
+                        <Download className="w-2.5 h-2.5" /> .MOV
+                      </Badge>
+                    </a>
+                  )}
+                  {job.mp4_file && (
+                    <a
+                      href={downloadUrl(job.mp4_file)}
+                      download
+                      title="Download Subtitled .mp4 Video"
+                      className="inline-flex items-center gap-0.5"
+                    >
+                      <Badge tone="info" mono size="xxs" className="hover:opacity-85 cursor-pointer">
+                        <Download className="w-2.5 h-2.5" /> .MP4
+                      </Badge>
+                    </a>
+                  )}
+                  {job.sfx_file && (
+                    <a
+                      href={downloadUrl(job.sfx_file)}
+                      download
+                      title="Download standalone synced Keyboard SFX (.wav)"
+                      className="inline-flex items-center gap-0.5"
+                    >
+                      <Badge tone="warning" mono size="xxs" className="hover:opacity-85 cursor-pointer">
+                        <Download className="w-2.5 h-2.5" /> SFX .WAV
+                      </Badge>
+                    </a>
                   )}
                   {job.draft_path && job.status === 'completed' && (
                     <Button

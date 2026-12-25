@@ -6,7 +6,7 @@ import time
 from typing import Callable
 from fastapi import HTTPException
 from backend.app.core.config import settings
-from backend.app.core.path_guard import get_projects_root, resolve_safe_path, to_project_rel
+from backend.app.core.path_guard import get_projects_root, resolve_safe_path, safe_write_text, to_project_rel
 from backend.app.shared.ffmpeg_client import (
     get_portable_env,
     probe_duration_seconds,
@@ -172,10 +172,7 @@ class ProjectAgentSandbox:
             raise ValueError(
                 f"Cannot write binary/unsupported extension '{ext}'. Use .md, .txt, .srt, .ass, .json, etc."
             )
-        target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.with_suffix(target.suffix + ".tmp")
-        tmp.write_text(content or "", encoding="utf-8")
-        tmp.replace(target)
+        safe_write_text(target, content or "")
         return {
             "saved": True,
             "path": self.to_local_rel(target),

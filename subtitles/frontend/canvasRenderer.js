@@ -1,6 +1,11 @@
 import { runCanvasEffects } from './effectPlugins.js'
 import {
-  applyTextTransform,
+  autoContrastTextColor,
+  buildCanvasMarkerRuns,
+  computeCanvasCueLayout,
+  fitCanvasParagraphFontPx,
+} from './paragraphLayout.js'
+import {
   clamp01,
   deterministicJitterAngle,
   evalCueMotion,
@@ -9,8 +14,6 @@ import {
   referenceScaleFactor,
   resolveEffectiveCueStyle,
   resolveRenderStyle,
-  stripWordPunctuation,
-  wrapWordsIntoLines,
 } from './subtitleUtils.js'
 
 function hexToRgba(hex, alpha = 1) {
@@ -105,12 +108,12 @@ export function drawCueOnCanvas(ctx, { seg, style: rawStyle, currentTime, canvas
   if (mot.opacity <= 0.01) return null
 
   const { typography: typo, active_word: aw, outline: out, extrusion_3d: ex, shadow: sh, glow: gl, backdrop: bp, decorations: dec, layout: lay } = style
-  const fontPx = Math.max(10, Math.round((typo.font_size || 62) * sf))
+  let fontPx = Math.max(4, Math.round((typo.font_size || 62) * sf))
   const fontStack = `"${typo.font_family || 'DejaVu Sans'}", "${typo.fallback_font || 'Noto Sans'}", sans-serif`
-  const fontSpec = `${typo.italic ? 'italic ' : ''}${typo.font_weight || 800} ${fontPx}px ${fontStack}`
+  let fontSpec = `${typo.italic ? 'italic ' : ''}${typo.font_weight || 800} ${fontPx}px ${fontStack}`
   const letterSp = Number(typo.letter_spacing || 0) * sf
-  const spaceW = Math.max(3, fontPx * 0.28 + Number(typo.word_spacing || 0) * sf)
-  const lineH = Math.max(fontPx, Math.round(fontPx * Number(typo.line_height || 1.18)))
+  let spaceW = Math.max(1, fontPx * 0.28 + Number(typo.word_spacing || 0) * sf)
+  let lineH = Math.max(Math.round(fontPx * 0.75), Math.round(fontPx * Number(typo.line_height || 1.18)))
 
   let words = (seg.words || []).filter((w) => (w.text || '').trim())
   if (!words.length) {
@@ -131,7 +134,10 @@ export function drawCueOnCanvas(ctx, { seg, style: rawStyle, currentTime, canvas
   let activeIdx = null
   let prevIdx = null
   let wordProgress = 1
-  if (aw.enabled || style.pacing?.display_mode === 'build_up' || style.motion?.enter_type === 'typewriter') {
+  const isPara = style.pacing?.display_mode === 'paragraph_reveal'
+  const isWordByWord = style.pacing?.display_mode === 'word_by_word'
+  const isBuildUp = style.pacing?.display_mode === 'build_up' || style.motion?.enter_type === 'typewriter'
+  if (aw.enabled || isBuildUp || isPara || isWordByWord) {
     for (let i = 0; i < words.length; i++) {
       if (currentTime >= Number(words[i].start) - 0.015) {
         activeIdx = i
@@ -141,66 +147,76 @@ export function drawCueOnCanvas(ctx, { seg, style: rawStyle, currentTime, canvas
       }
     }
     if (activeIdx === null && !playing) {
-      activeIdx = 0
+      // When paused on a paragraph preview, show ~60% revealed so user immediately sees justified layout + active word!
+      activeIdx = isPara ? Math.min(words.length - 1, Math.max(0, Math.floor(words.length * 0.6))) : 0
       wordProgress = 0.72
     }
   }
 
-  const isWordByWord = style.pacing?.display_mode === 'word_by_word'
-  const isBuildUp = style.pacing?.display_mode === 'build_up' || style.motion?.enter_type === 'typewriter'
   const activeWordPos = activeIdx !== null ? activeIdx : 0
-  const visibleWords = isWordByWord
+  const layoutWords = isWordByWord
     ? [words[Math.min(activeWordPos, words.length - 1)]]
-    : isBuildUp
+    : isBuildUp && !isPara
     ? words.slice(0, activeWordPos + 1)
     : words
   const effectiveActiveIdx = isWordByWord ? 0 : activeIdx
-  const lines = wrapWordsIntoLines(visibleWords, style.pacing)
-  if (!lines.length) return null
 
   ctx.save()
+  if (isPara && style.pacing?.auto_fit_frame) {
+    fontPx = fitCanvasParagraphFontPx(ctx, layoutWords, style, {
+      baseFontPx: fontPx,
+      sf,
+      canvasW,
+      canvasH,
+      fontStack,
+    })
+    fontSpec = `${typo.italic ? 'italic ' : ''}${typo.font_weight || 800} ${fontPx}px ${fontStack}`
+    spaceW = Math.max(1, fontPx * 0.28 + Number(typo.word_spacing || 0) * sf)
+    lineH = Math.max(Math.round(fontPx * 0.75), Math.round(fontPx * Number(typo.line_height || 1.18)))
+  }
   ctx.font = fontSpec
   ctx.textBaseline = 'top'
   ctx.textAlign = 'left'
 
-  const measuredLines = []
-  const lineWidths = []
-  let flatIdx = 0
-  for (const lw of lines) {
-    const row = []
-    let rw = 0
-    for (let j = 0; j < lw.length; j++) {
-      const w = lw[j]
-      const raw = style.pacing?.strip_punctuation ? stripWordPunctuation(w.text) : w.text
-      const disp = applyTextTransform(raw, typo.text_transform)
-      if (!disp) continue
-      const ww = measureSpacedText(ctx, disp, letterSp)
-      row.push({ word: w, text: disp, idx: flatIdx, w: ww })
-      rw += ww + (j > 0 ? spaceW : 0)
-      flatIdx += 1
-    }
-    if (row.length) {
-      measuredLines.push(row)
-      lineWidths.push(rw)
-    }
-  }
-  if (!measuredLines.length) {
+  const laid = computeCanvasCueLayout(ctx, layoutWords, style, { fontPx, letterSp, spaceW, lineH, canvasW })
+  if (!laid) {
     ctx.restore()
     return null
   }
+  const { wordBoxes, lineBoxes, blockW, blockH, baseLeft, baseTop } = laid
 
-  const blockW = Math.max(...lineWidths)
-  const blockH = measuredLines.length * lineH
-  const align = Number(lay.alignment || 2)
-  const colAlign = (align - 1) % 3
-  const rowAlign = Math.floor((align - 1) / 3)
+  const revealMode = String(style.pacing?.word_reveal_mode || 'fade_in')
+  const revealMs = Math.max(30, Number(style.pacing?.word_reveal_ms || 110))
+  const drawnBoxes = []
+  for (const wb of wordBoxes) {
+    let revealOp = 1
+    let revealScale = 1
+    if (isPara) {
+      if (effectiveActiveIdx === null || wb.idx > effectiveActiveIdx) {
+        if (revealMode === 'ghost_preview') {
+          revealOp = clamp01(aw.upcoming_opacity ?? 0.22)
+        } else {
+          continue
+        }
+      } else if (playing && revealMode !== 'instant') {
+        const sinceMs = Math.max(0, (currentTime - Number(wb.word.start || 0)) * 1000)
+        const rt = clamp01(sinceMs / revealMs)
+        if (revealMode === 'fade_in') {
+          revealOp = rt
+        } else if (revealMode === 'pop_in') {
+          revealOp = rt
+          revealScale = 0.86 + 0.14 * (1 - (1 - rt) ** 3)
+        } else if (revealMode === 'ghost_preview') {
+          const baseG = clamp01(aw.upcoming_opacity ?? 0.22)
+          revealOp = baseG + (1 - baseG) * rt
+        }
+      }
+    }
+    drawnBoxes.push({ ...wb, revealOp, revealScale })
+  }
 
   const anchorX = clamp01(Number(lay.pos_x ?? 0.5)) * canvasW + mot.dx
   const anchorY = clamp01(Number(lay.pos_y ?? 0.84)) * canvasH + mot.dy
-
-  // Offset block relative to anchor point (0,0) in local transform space
-  const baseLeft = colAlign === 0 ? 0 : colAlign === 2 ? -blockW : -blockW / 2
-  const baseTop = rowAlign === 0 ? -blockH : rowAlign === 2 ? 0 : -blockH / 2
 
   ctx.translate(anchorX, anchorY)
   if (Math.abs((typo.rotation || 0) + mot.rotDeg) > 0.05) {
@@ -213,21 +229,6 @@ export function drawCueOnCanvas(ctx, { seg, style: rawStyle, currentTime, canvas
   if (mot.blurPx > 0.4) {
     ctx.filter = `blur(${mot.blurPx.toFixed(1)}px)`
   }
-
-  const wordBoxes = []
-  const lineBoxes = []
-  measuredLines.forEach((row, rIdx) => {
-    const rw = lineWidths[rIdx]
-    const sx =
-      colAlign === 0 ? baseLeft : colAlign === 2 ? baseLeft + (blockW - rw) : baseLeft + (blockW - rw) / 2
-    const sy = baseTop + rIdx * lineH
-    lineBoxes.push({ x: sx, y: sy, w: rw, h: fontPx * 1.12 })
-    let cx = sx
-    for (const item of row) {
-      wordBoxes.push({ ...item, x: cx, y: sy })
-      cx += item.w + spaceW
-    }
-  })
 
   const hookInfo = {
     seg,
@@ -350,14 +351,41 @@ export function drawCueOnCanvas(ctx, { seg, style: rawStyle, currentTime, canvas
     ctx.restore()
   }
 
-  for (const wb of wordBoxes) {
-    if (wb.word.marker) {
-      const ppx = Number(aw.pill_padding_x || 14) * sf
-      const ppy = Number(aw.pill_padding_y || 6) * sf
-      ctx.fillStyle = aw.marker_bg_color || '#EF4444'
-      drawRoundedRect(ctx, wb.x - ppx, wb.y - ppy, wb.w + ppx * 2, fontPx * 1.12 + ppy * 2, Number(aw.pill_radius || 10) * sf)
+  // 2b. Per-Word & Continuous Phrase Custom Markers (box | brush | underline)
+  for (const run of buildCanvasMarkerRuns(drawnBoxes, aw.marker_bg_color)) {
+    const ppx = Number(aw.pill_padding_x || 14) * sf * 0.65
+    const ppy = Number(aw.pill_padding_y || 6) * sf * 0.65
+    const rop = clamp01(run.opacity ?? 1)
+    ctx.save()
+    if (run.style === 'underline') {
+      const uh = Math.max(4, Math.round(fontPx * 0.16))
+      ctx.fillStyle = hexToRgba(run.color, 0.92 * rop)
+      drawRoundedRect(ctx, run.x0 - ppx * 0.3, run.y0 + fontPx * 0.96, run.x1 - run.x0 + ppx * 0.6, uh, uh / 2)
+      ctx.fill()
+    } else if (run.style === 'brush') {
+      const by0 = run.y0 + fontPx * 0.18
+      const by1 = run.y0 + fontPx * 1.08
+      ctx.fillStyle = hexToRgba(run.color, 0.82 * rop)
+      ctx.beginPath()
+      ctx.moveTo(run.x0 - ppx * 0.8, by0 + 2 * sf)
+      ctx.lineTo(run.x1 + ppx * 0.9, by0 - 2 * sf)
+      ctx.lineTo(run.x1 + ppx * 0.6, by1)
+      ctx.lineTo(run.x0 - ppx * 1.1, by1 + 2 * sf)
+      ctx.closePath()
+      ctx.fill()
+    } else {
+      ctx.fillStyle = hexToRgba(run.color, rop)
+      drawRoundedRect(
+        ctx,
+        run.x0 - ppx,
+        run.y0 - ppy,
+        run.x1 - run.x0 + ppx * 2,
+        fontPx * 1.12 + ppy * 2,
+        Number(aw.pill_radius || 10) * sf
+      )
       ctx.fill()
     }
+    ctx.restore()
   }
 
   runCanvasEffects('before_text', ctx, hookInfo)
@@ -368,17 +396,20 @@ export function drawCueOnCanvas(ctx, { seg, style: rawStyle, currentTime, canvas
   ctx.lineJoin = out.line_join === 'miter' ? 'miter' : 'round'
   ctx.miterLimit = 3
 
-  for (const wb of wordBoxes) {
+  for (const wb of drawnBoxes) {
     const { word: w, text: disp, idx } = wb
     const isCur = effectiveActiveIdx !== null && idx === effectiveActiveIdx
     const isSpoken = !isWordByWord && effectiveActiveIdx !== null && idx < effectiveActiveIdx
     const isUpcoming = !isWordByWord && effectiveActiveIdx !== null && idx > effectiveActiveIdx
-    const wOp = aw.enabled && isUpcoming ? clamp01(aw.upcoming_opacity ?? 0.7) : 1
-    const wScale = w.emphasis
+    const baseOp = aw.enabled && isUpcoming && !isPara ? clamp01(aw.upcoming_opacity ?? 0.7) : 1
+    const wOp = clamp01(baseOp * (wb.revealOp ?? 1))
+    if (wOp <= 0.01) continue
+    const baseScale = w.emphasis
       ? Number(aw.emphasis_scale || 115) / 100
       : aw.enabled && (isCur || w.highlight)
       ? Number(aw.pop_scale || 110) / 100
       : 1
+    const wScale = baseScale * (wb.revealScale ?? 1)
     const wDy = aw.enabled && (isCur || w.highlight) ? Number(aw.y_offset_px || 0) * sf : 0
     const wRot =
       aw.enabled && isCur && Number(aw.jitter_rotation_deg || 0) > 0.1
@@ -471,10 +502,20 @@ export function drawCueOnCanvas(ctx, { seg, style: rawStyle, currentTime, canvas
       !w.emphasis &&
       !(aw.enabled && isCur && (aw.mode === 'color' || aw.mode === 'pill'))
 
+    const mStyle = String(w.marker_style || 'box').trim().toLowerCase()
+    const mColor = String(w.marker_color || aw.marker_bg_color || '#EF4444').trim()
+    const mTextCol = String(w.marker_text_color || '').trim()
+
     if (useGrad) {
       ctx.fillStyle = makeTextGradient(ctx, tx, ty, wb.w, fontPx, typo.gradient_colors, typo.gradient_angle)
     } else if (w.marker) {
-      ctx.fillStyle = aw.marker_text_color || '#FFFFFF'
+      if (mStyle === 'text') {
+        ctx.fillStyle = mColor
+      } else if (mStyle === 'underline') {
+        ctx.fillStyle = mTextCol || typo.primary_color || '#FFFFFF'
+      } else {
+        ctx.fillStyle = mTextCol || (w.marker_color ? autoContrastTextColor(mColor) : aw.marker_text_color || '#FFFFFF')
+      }
     } else if (w.emphasis) {
       ctx.fillStyle = aw.emphasis_color || '#FACC15'
     } else if (aw.enabled && (isCur || w.highlight) && aw.mode !== 'karaoke_fill') {

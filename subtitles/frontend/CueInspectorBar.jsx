@@ -1,5 +1,6 @@
 import { Crosshair, RotateCcw } from 'lucide-react'
 import { Badge, Button, Input, Select } from '@fstudio/sdk'
+import { isParagraphPreset } from './paragraphLayout.js'
 import { resolveEffectiveCueStyle } from './subtitleUtils.js'
 
 const ALIGN_CELLS = [
@@ -15,6 +16,7 @@ const ALIGN_CELLS = [
 ]
 
 export default function CueInspectorBar({
+  studioMode = 'standard',
   cue,
   baseStyle,
   presets,
@@ -24,6 +26,12 @@ export default function CueInspectorBar({
   onApplyPositionToAll,
 }) {
   if (!cue) return null
+
+  const modePresets = (presets || []).filter(
+    (p) =>
+      p.id === cue.preset_id ||
+      (studioMode === 'paragraph' ? isParagraphPreset(p) : !isParagraphPreset(p))
+  )
 
   const eff = resolveEffectiveCueStyle(baseStyle, cue, presetsById)
   const posX = Number(eff.layout.pos_x ?? 0.5)
@@ -63,7 +71,7 @@ export default function CueInspectorBar({
             className="max-w-[140px]"
           >
             <option value="">Global Style</option>
-            {(presets || []).map((p) => (
+            {modePresets.map((p) => (
               <option key={p.id} value={String(p.id)}>
                 {p.role === 'hook' ? '🔥 ' : ''}
                 {p.name}

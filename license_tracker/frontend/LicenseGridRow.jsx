@@ -16,6 +16,7 @@ import {
   buildDisputeText,
   buildWaybackSaveUrl,
   isDirectImageLink,
+  normalizeWebUrl,
 } from './licenseConstants.js'
 
 export default function LicenseGridRow({
@@ -50,10 +51,12 @@ export default function LicenseGridRow({
   }, [row])
 
   const commitField = async (field, val, current) => {
-    if (String(val || '').trim() === String(current || '').trim()) return
+    const cleanVal = field === 'source_page_url' ? normalizeWebUrl(val) : val
+    if (String(cleanVal || '').trim() === String(current || '').trim()) return
+    if (field === 'source_page_url' && cleanVal !== val) setSourceUrl(cleanVal)
     setSavingCell(true)
     try {
-      await onSavePatch(row.id, { [field]: val })
+      await onSavePatch(row.id, { [field]: cleanVal })
     } catch (err) {
       onNotify?.(err.message, 'error')
     } finally {
@@ -62,22 +65,30 @@ export default function LicenseGridRow({
   }
 
   const handleAutoFillRow = async () => {
-    const raw = sourceUrl.trim()
+    const raw = normalizeWebUrl(sourceUrl)
     if (!raw) return
+    setSourceUrl(raw)
     setResolving(true)
     try {
       const meta = await onResolveUrl(raw)
-      const patch = {}
-      if (meta.source_page_url) patch.source_page_url = meta.source_page_url
+      const patch = { source_page_url: meta.source_page_url || raw }
       if (meta.original_source) patch.original_source = meta.original_source
-      if (meta.license_type) patch.license_type = meta.license_type
-      if (meta.license_status) patch.license_status = meta.license_status
+      if (meta.license_type) {
+        patch.license_type = meta.license_type
+        if (meta.license_status) patch.license_status = meta.license_status
+      }
       if (meta.author) patch.author = meta.author
       if (meta.attribution_text) patch.attribution_text = meta.attribution_text
       await onSavePatch(row.id, patch)
-      onNotify?.(meta.warning || 'Auto-filled metadata from URL', meta.warning ? 'warning' : 'success')
+      onNotify?.(meta.warning || 'Saved URL & auto-filled metadata', meta.warning ? 'info' : 'success')
     } catch (err) {
-      onNotify?.(err.message, 'error')
+      // Never drop the user's website link even if auto-fill cannot inspect the site
+      try {
+        await onSavePatch(row.id, { source_page_url: raw })
+        onNotify?.(`Saved website URL (${err.message})`, 'warning')
+      } catch (saveErr) {
+        onNotify?.(saveErr.message, 'error')
+      }
     } finally {
       setResolving(false)
     }
@@ -217,7 +228,7 @@ export default function LicenseGridRow({
             onChange={(e) => setSourceUrl(e.target.value)}
             onBlur={() => commitField('source_page_url', sourceUrl, row.source_page_url)}
             onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-            placeholder="Paste File Page URL..."
+            placeholder="Paste ANY website URL..."
             className={`flex-1 min-w-0 ${directWarn ? 'border-warning' : ''}`}
           />
           <IconButton
@@ -228,12 +239,12 @@ export default function LicenseGridRow({
             disabled={!sourceUrl.trim() || resolving}
             onClick={handleAutoFillRow}
           />
-          {sourceUrl.startsWith('http') && (
+          {normalizeWebUrl(sourceUrl).startsWith('http') && (
             <IconButton
               size="xs"
               variant="subtle"
               icon={ExternalLink}
-              href={sourceUrl}
+              href={normalizeWebUrl(sourceUrl)}
               label="Open Source Page"
             />
           )}

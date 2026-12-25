@@ -3,7 +3,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .style_codec import prepare_render_style_dict, sanitize_raw_style_config
 from .style_registry import PRESET_SCHEMA_VERSION
 
-ExportMode = Literal["srt", "mov", "both"]
+ExportMode = Literal["srt", "mov", "both", "mp4_burned", "sfx_only"]
 AlphaCodec = Literal["prores_4444", "prores_4444_compact", "qtrle_mov", "png_mov"]
 RenderEngine = Literal["auto", "rgba_pro", "ass_fast"]
 TimelineMode = Literal["full_sync", "trimmed_slice"]
@@ -47,8 +47,12 @@ def _clamp_hex(val: Any, fallback: str) -> str:
 
 class PacingConfig(ExtensibleModel):
     display_mode: DisplayMode = "chunk"
-    max_words_per_line: int = Field(default=4, ge=1, le=14)
-    max_lines: int = Field(default=2, ge=1, le=4)
+    max_words_per_line: int = Field(default=4, ge=1, le=24)
+    max_lines: int = Field(default=2, ge=1, le=12)
+    word_reveal_mode: str = "fade_in"
+    word_reveal_ms: int = Field(default=110, ge=30, le=500)
+    paragraph_max_words: int = Field(default=36, ge=8, le=120)
+    auto_fit_frame: bool = False
     strip_punctuation: bool = False
 
 
@@ -64,6 +68,7 @@ class TypographyConfig(ExtensibleModel):
     line_height: float = Field(default=1.18, ge=0.8, le=2.2)
     word_spacing: float = Field(default=0.0, ge=-6.0, le=30.0)
     max_width_pct: int = Field(default=88, ge=30, le=98)
+    text_align: str = "auto"
     rotation: float = Field(default=0.0, ge=-45.0, le=45.0)
     fill_mode: FillMode = "solid"
     primary_color: str = "#FFFFFF"
@@ -200,6 +205,17 @@ class DecorationsConfig(ExtensibleModel):
     emoji_bounce: bool = True
 
 
+class SfxConfig(ExtensibleModel):
+    enabled: bool = False
+    preset: str = "mech_thock"
+    trigger: str = "per_word"
+    hits_per_word: int = Field(default=1, ge=1, le=5)
+    chars_per_click: int = Field(default=2, ge=1, le=5)
+    volume: float = Field(default=0.55, ge=0.05, le=1.0)
+    pitch_variance: float = Field(default=0.08, ge=0.0, le=0.35)
+    custom_path: str = ""
+
+
 class LayoutConfig(ExtensibleModel):
     reference_width: int = Field(default=1920, ge=360, le=3840)
     reference_height: int = Field(default=1080, ge=360, le=3840)
@@ -288,6 +304,7 @@ class SubtitleStyleConfig(ExtensibleModel):
     glow: GlowConfig = Field(default_factory=GlowConfig)
     backdrop: BackdropConfig = Field(default_factory=BackdropConfig)
     decorations: DecorationsConfig = Field(default_factory=DecorationsConfig)
+    sfx: SfxConfig = Field(default_factory=SfxConfig)
     layout: LayoutConfig = Field(default_factory=LayoutConfig)
     motion: MotionConfig = Field(default_factory=MotionConfig)
 
@@ -329,6 +346,17 @@ class SubtitleWord(ExtensibleModel):
     highlight: bool = False
     emphasis: bool = False
     marker: bool = False
+    marker_color: str = ""
+    marker_text_color: str = ""
+    marker_style: str = ""
+
+    @model_validator(mode="after")
+    def _normalize_marker_colors(self) -> "SubtitleWord":
+        if self.marker_color:
+            self.marker_color = _clamp_hex(self.marker_color, "")
+        if self.marker_text_color:
+            self.marker_text_color = _clamp_hex(self.marker_text_color, "")
+        return self
 
 
 class SubtitleSegment(ExtensibleModel):
@@ -374,15 +402,23 @@ class TranscribeRequest(BaseModel):
     output_stem: str = ""
     model: WhisperModelSize = "small"
     language: str = "auto"
-    max_words_per_cue: int = Field(default=4, ge=1, le=16)
+    max_words_per_cue: int = Field(default=4, ge=1, le=80)
     export_mode: ExportMode = "srt"
     alpha_codec: AlphaCodec = "prores_4444"
     render_engine: RenderEngine = "auto"
+    embed_sfx: bool = True
+    export_sfx_separate: bool = False
     canvas_width: int | None = Field(default=None, ge=360, le=3840)
     canvas_height: int | None = Field(default=None, ge=360, le=3840)
     fps: int | None = Field(default=None, ge=15, le=120)
     preset_id: int | None = None
     style: SubtitleStyleConfig = Field(default_factory=SubtitleStyleConfig)
+
+
+class SfxPackUpsertRequest(BaseModel):
+    id: str | None = None
+    name: str = Field(..., min_length=1, max_length=64)
+    items: list[str] = Field(..., min_length=1, max_length=32)
 
 
 class SaveDraftRequest(BaseModel):
@@ -398,6 +434,8 @@ class ExportSubtitlesRequest(BaseModel):
     export_mode: ExportMode = "both"
     alpha_codec: AlphaCodec = "prores_4444"
     render_engine: RenderEngine = "auto"
+    embed_sfx: bool = True
+    export_sfx_separate: bool = False
     timeline_mode: TimelineMode | None = None
     render_ranges: list[RenderRange] | None = None
 

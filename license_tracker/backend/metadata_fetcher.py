@@ -8,6 +8,7 @@ Works with ANY website:
 """
 import html
 import ipaddress
+import json
 import re
 import socket
 from typing import Any
@@ -24,6 +25,7 @@ DIRECT_IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".tif", ".tiff", 
 _TAG_RE = re.compile(r"<[^>]+>")
 _META_TAG_RE = re.compile(r"<meta\b[^>]*>", re.IGNORECASE)
 _ATTR_RE = re.compile(r'([a-zA-Z0-9_:-]+)\s*=\s*(?:"([^"]*)"|\'([^\']*)\')')
+_JSON_LD_RE = re.compile(r'<script\b[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', re.IGNORECASE | re.DOTALL)
 
 
 def strip_html(raw: str) -> str:
@@ -32,11 +34,24 @@ def strip_html(raw: str) -> str:
     return re.sub(r"\s+", " ", txt).strip()
 
 
-def validate_public_http_url(raw_url: str) -> str:
+def normalize_public_url(raw_url: str) -> str:
+    """Auto-normalize bare website links (e.g. www.site.com/page -> https://www.site.com/page)."""
     url = str(raw_url or "").strip()
+    if not url:
+        return ""
+    if url.startswith("//"):
+        return f"https:{url}"
+    if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", url):
+        if re.match(r"^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(?::\d+)?(?:/|\?|#|$)", url):
+            return f"https://{url}"
+    return url
+
+
+def validate_public_http_url(raw_url: str) -> str:
+    url = normalize_public_url(raw_url)
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        raise ValueError("URL must start with http:// or https://")
+        raise ValueError("Please enter a valid website URL (e.g. https://example.com/page).")
 
     host = parsed.hostname.lower()
     if host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".local"):
@@ -245,30 +260,86 @@ def _parse_html_meta(body: str) -> dict[str, str]:
     return found
 
 
-_LINK_LICENSE_RE = re.compile(r'<link\b[^>]*rel=["\']license["\'][^>]*>', re.IGNORECASE)
+_LINK_LICENSE_RE = re.compile(r'<(?:link|a)\b[^>]*rel=["\'][^"\']*\blicense\b[^"\']*["\'][^>]*>', re.IGNORECASE)
 _HREF_RE = re.compile(r'href\s*=\s*(?:"([^"]*)"|\'([^\']*)\')', re.IGNORECASE)
 
 
-def _extract_rel_license(body: str) -> tuple[str, str]:
-    """Only detect licenses from explicit structured <link rel="license" href="..."> tags — NEVER raw prose!"""
-    m = _LINK_LICENSE_RE.search(body)
-    if not m:
+def _classify_license_href(href: str) -> tuple[str, str]:
+    low = str(href or "").strip().lower()
+    if not low:
         return "", "unverified"
-    hm = _HREF_RE.search(m.group(0))
-    if not hm:
-        return "", "unverified"
-    href = (hm.group(1) or hm.group(2) or "").strip().lower()
-    if "creativecommons.org/publicdomain/zero" in href:
+    if "creativecommons.org/publicdomain/zero" in low:
         return "CC0 1.0 Public Domain", "safe_pd"
-    if "creativecommons.org/publicdomain/mark" in href:
+    if "creativecommons.org/publicdomain/mark" in low:
         return "Public Domain Mark 1.0", "safe_pd"
-    cc_m = re.search(r"creativecommons\.org/licenses/([a-z-]+)/([\d.]+)", href)
+    cc_m = re.search(r"creativecommons\.org/licenses/([a-z-]+)/([\d.]+)", low)
     if cc_m:
         code = cc_m.group(1).upper()
         ver = cc_m.group(2)
         label = f"CC {code} {ver}"
         return label, infer_license_status(label)
     return "", "unverified"
+
+
+def _extract_rel_license(body: str) -> tuple[str, str]:
+    """Detect licenses from explicit structured <link/a rel="license" href="..."> tags — NEVER raw prose."""
+    for m in _LINK_LICENSE_RE.finditer(body):
+        hm = _HREF_RE.search(m.group(0))
+        if not hm:
+            continue
+        label, status = _classify_license_href(hm.group(1) or hm.group(2) or "")
+        if label:
+            return label, status
+    return "", "unverified"
+
+
+def _extract_json_ld(body: str) -> dict[str, str]:
+    """Safely inspect schema.org JSON-LD blocks for title, author, image, and explicit license URL."""
+    out: dict[str, str] = {}
+    for m in _JSON_LD_RE.finditer(body):
+        raw_json = (m.group(1) or "").strip()
+        if not raw_json or len(raw_json) > 120_000:
+            continue
+        try:
+            parsed = json.loads(raw_json)
+        except Exception:
+            continue
+        nodes = parsed if isinstance(parsed, list) else [parsed]
+        expanded: list[dict[str, Any]] = []
+        for n in nodes:
+            if isinstance(n, dict):
+                if isinstance(n.get("@graph"), list):
+                    expanded.extend(x for x in n["@graph"] if isinstance(x, dict))
+                else:
+                    expanded.append(n)
+        for node in expanded:
+            if not out.get("title"):
+                t = node.get("headline") or node.get("name")
+                if isinstance(t, str) and t.strip():
+                    out["title"] = strip_html(t)[:180]
+            if not out.get("author"):
+                auth = node.get("author") or node.get("creator")
+                if isinstance(auth, list) and auth:
+                    auth = auth[0]
+                if isinstance(auth, dict):
+                    name = auth.get("name")
+                    if isinstance(name, str) and name.strip():
+                        out["author"] = strip_html(name)[:140]
+                elif isinstance(auth, str) and auth.strip():
+                    out["author"] = strip_html(auth)[:140]
+            if not out.get("image"):
+                img = node.get("image")
+                if isinstance(img, list) and img:
+                    img = img[0]
+                if isinstance(img, dict):
+                    img = img.get("url") or img.get("contentUrl")
+                if isinstance(img, str) and img.strip():
+                    out["image"] = img.strip()
+            if not out.get("license_url"):
+                lic = node.get("license")
+                if isinstance(lic, str) and lic.startswith(("http://", "https://")):
+                    out["license_url"] = lic.strip()
+    return out
 
 
 def _resolve_nara(url: str) -> dict[str, Any]:
@@ -351,10 +422,11 @@ def _resolve_generic(url: str) -> dict[str, Any]:
         return result
 
     try:
+        ua = WIKIMEDIA_USER_AGENT if ("wikipedia.org" in domain or "wikimedia.org" in domain) else USER_AGENT
         resp = requests.get(
             url,
             headers={
-                "User-Agent": USER_AGENT,
+                "User-Agent": ua,
                 "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
                 "Accept-Language": "en-US,en;q=0.9",
             },
@@ -370,29 +442,36 @@ def _resolve_generic(url: str) -> dict[str, Any]:
         for chunk in resp.iter_content(chunk_size=16384):
             chunks.append(chunk)
             total += len(chunk)
-            if total >= 200_000:
+            if total >= 250_000:
                 break
         body = b"".join(chunks).decode("utf-8", errors="ignore")
         meta = _parse_html_meta(body)
+        ld = _extract_json_ld(body)
         title_m = re.search(r"<title[^>]*>(.*?)</title>", body, re.IGNORECASE | re.DOTALL)
-        title = meta.get("og:title") or (strip_html(title_m.group(1)) if title_m else "")
-        og_img = meta.get("og:image") or meta.get("twitter:image") or ""
+        title = meta.get("og:title") or ld.get("title") or (strip_html(title_m.group(1)) if title_m else "")
+        site_name = meta.get("og:site_name") or domain
+        og_img = meta.get("og:image") or meta.get("twitter:image") or ld.get("image") or ""
         if og_img.startswith("//"):
             og_img = f"{parsed.scheme}:{og_img}"
         elif og_img.startswith("/"):
             og_img = f"{parsed.scheme}://{parsed.netloc}{og_img}"
-        author = meta.get("author") or ""
+        author = meta.get("author") or meta.get("article:author") or ld.get("author") or ""
 
         if title:
-            result["original_source"] = f"{domain} · {title}"[:220]
-        if author:
+            result["original_source"] = f"{site_name} · {title}"[:220]
+        if author and not author.startswith(("http://", "https://")):
             result["author"] = strip_html(author)[:140]
         if og_img:
             result["image_download_url"] = og_img
+            img_name = unquote(urlparse(og_img).path.split("/")[-1] or "")
+            if img_name and "." in img_name and len(img_name) <= 100:
+                result["suggested_filename"] = img_name
 
-        # Safe license detection ONLY via explicit <link rel="license"> or known stock domains.
-        # NEVER guess CC0 / Public Domain from arbitrary page body text (prevents false positives on chat/blog pages!).
+        # Safe license detection ONLY via explicit rel="license", JSON-LD license URL, or known stock domains.
+        # NEVER guess CC0 / Public Domain from arbitrary page body text!
         rel_lic, rel_status = _extract_rel_license(body)
+        if not rel_lic and ld.get("license_url"):
+            rel_lic, rel_status = _classify_license_href(ld["license_url"])
         if rel_lic:
             result["license_type"] = rel_lic
             result["license_status"] = rel_status
@@ -404,7 +483,7 @@ def _resolve_generic(url: str) -> dict[str, Any]:
             result["license_type"] = ""
             result["license_status"] = "unverified"
     except Exception:
-        result["warning"] = "Could not auto-read this webpage (site may require browser/login). License stays Unverified — fill manually."
+        result["warning"] = "Page URL accepted — website blocked auto-read (fill Source/License manually if needed)."
     return result
 
 

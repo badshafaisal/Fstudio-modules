@@ -7,10 +7,11 @@ sharp WebP (quality 82) to cut ~2 MB PNGs down to ~150-250 KB.
 """
 from datetime import datetime, timezone
 import io
-import os
 from pathlib import Path
-import uuid
+from fastapi import HTTPException, UploadFile
 from PIL import Image, ImageDraw, ImageFont
+from backend.app.core.path_guard import safe_write_bytes
+from .file_ops import MAX_UPLOAD_BYTES, MIME_TO_EXT, next_proof_path
 
 MAX_PROOF_WIDTH = 1500
 MAX_PROOF_HEIGHT = 15000  # WebP hard spec limit is 16,383 px; leave headroom for footer
@@ -54,14 +55,17 @@ def _truncate_text_to_width(draw: ImageDraw.ImageDraw, text: str, font: ImageFon
     return text[:lo] + ell
 
 
-def process_and_save_proof_image(
+def encode_proof_webp_bytes(
     raw_bytes: bytes,
-    dest_webp: Path,
     source_page_url: str = "",
     already_stamped: bool = False,
-) -> Path:
-    """Optimize proof screenshot to WebP (q=82, max 1500px) and optionally stamp URL+UTC footer."""
+) -> bytes:
+    """Optimize proof screenshot to WebP bytes (q=82, max 1500px) and optionally stamp URL+UTC footer."""
     with Image.open(io.BytesIO(raw_bytes)) as opened:
+        orig_fmt = (opened.format or "").upper()
+        # Fast-path: extension already stamped & compressed a compliant WebP -> skip lossy re-encode
+        if already_stamped and orig_fmt == "WEBP" and opened.width <= MAX_PROOF_WIDTH and opened.height <= MAX_PROOF_HEIGHT:
+            return raw_bytes
         img = opened.convert("RGB")
 
     # Only downscale very wide (>1500px) or ultra-tall (>15000px WebP limit) screenshots
@@ -105,12 +109,52 @@ def process_and_save_proof_image(
             draw.text((out_w - right_w - pad_x, text_y), right_label, fill=(34, 211, 197), font=font)
         img = canvas
 
-    dest_webp.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest_webp.with_name(f".{dest_webp.name}.{uuid.uuid4().hex[:6]}.tmp")
-    try:
-        img.save(tmp, format="WEBP", quality=WEBP_QUALITY, method=4)
-        os.replace(tmp, dest_webp)
-    finally:
-        if tmp.exists():
-            tmp.unlink(missing_ok=True)
+    out_buf = io.BytesIO()
+    img.save(out_buf, format="WEBP", quality=WEBP_QUALITY, method=4)
+    return out_buf.getvalue()
+
+
+def process_and_save_proof_image(
+    raw_bytes: bytes,
+    dest_webp: Path,
+    source_page_url: str = "",
+    already_stamped: bool = False,
+) -> Path:
+    """Optimize proof screenshot to WebP (q=82, max 1500px), stamp footer, and write safely."""
+    out_bytes = encode_proof_webp_bytes(
+        raw_bytes=raw_bytes,
+        source_page_url=source_page_url,
+        already_stamped=already_stamped,
+    )
+    safe_write_bytes(dest_webp, out_bytes)
     return dest_webp
+
+
+def save_optimized_proof(
+    proof_file: UploadFile,
+    proof_dir: Path,
+    source_page_url: str,
+    already_stamped: bool = False,
+) -> Path:
+    """Read uploaded proof screenshot, optimize in RAM (falling back to raw on exotic format), and write once."""
+    raw = proof_file.file.read(MAX_UPLOAD_BYTES + 1)
+    if not raw:
+        raise HTTPException(status_code=400, detail="Proof screenshot file is empty.")
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Proof screenshot exceeds 50 MB limit.")
+    try:
+        webp_bytes = encode_proof_webp_bytes(
+            raw_bytes=raw,
+            source_page_url=source_page_url,
+            already_stamped=already_stamped,
+        )
+    except Exception:
+        # Exotic format Pillow cannot decode -> fall back to raw write once
+        ext = MIME_TO_EXT.get((proof_file.content_type or "").lower(), ".png")
+        fallback_dest = next_proof_path(proof_dir, ext=ext)
+        safe_write_bytes(fallback_dest, raw)
+        return fallback_dest
+
+    dest = next_proof_path(proof_dir, ext=".webp")
+    safe_write_bytes(dest, webp_bytes)
+    return dest

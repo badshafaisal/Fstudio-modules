@@ -16,6 +16,7 @@ def _field(
     suffix: str = "",
     options: list[dict[str, str]] | None = None,
     show_when: dict[str, Any] | None = None,
+    modes: list[str] | None = None,
     placeholder: str = "",
     hint: str = "",
     rgba_trigger: Any = None,
@@ -38,6 +39,8 @@ def _field(
         spec["options"] = options
     if show_when is not None:
         spec["show_when"] = show_when
+    if modes is not None:
+        spec["modes"] = modes
     if placeholder:
         spec["placeholder"] = placeholder
     if hint:
@@ -68,9 +71,24 @@ STYLE_TABS_SCHEMA: list[dict[str, Any]] = [
                             {"value": "word_by_word", "label": "Word by Word"},
                             {"value": "build_up", "label": "Build-Up (Cumulative)"},
                         ],
+                        modes=["standard"],
                     ),
-                    _field("max_words_per_line", "Words / Line", "range", 4, min=1, max=12, step=1),
-                    _field("max_lines", "Max Lines", "range", 2, min=1, max=4, step=1),
+                    _field("max_words_per_line", "Words / Line", "range", 4, min=1, max=10, step=1, modes=["standard"]),
+                    _field("max_lines", "Max Lines", "range", 2, min=1, max=4, step=1, modes=["standard"]),
+                    _field(
+                        "word_reveal_mode", "Word Reveal Style", "select", "fade_in",
+                        options=[
+                            {"value": "instant", "label": "Instant Snap"},
+                            {"value": "fade_in", "label": "Smooth Fade-In"},
+                            {"value": "pop_in", "label": "Subtle Pop-In"},
+                            {"value": "ghost_preview", "label": "Ghost Preview → Lit"},
+                        ],
+                        modes=["paragraph"],
+                    ),
+                    _field("word_reveal_ms", "Word Reveal Speed", "range", 110, min=40, max=320, step=10, suffix="ms", modes=["paragraph"]),
+                    _field("paragraph_max_words", "Paragraph Word Cap", "range", 60, min=16, max=80, step=2, modes=["paragraph"]),
+                    _field("max_lines", "Max Lines", "range", 10, min=2, max=14, step=1, modes=["paragraph"]),
+                    _field("auto_fit_frame", "Auto-Fit Full Display", "toggle", False, modes=["paragraph"], hint="Auto-shrinks only if text overflows frame; Font Size acts as max cap when ON (OFF = exact manual Font Size)"),
                     _field("strip_punctuation", "Strip Punctuation (, .)", "toggle", False),
                 ],
             },
@@ -104,6 +122,28 @@ STYLE_TABS_SCHEMA: list[dict[str, Any]] = [
                     _field("line_height", "Line Height", "range", 1.18, min=0.85, max=2.0, step=0.05),
                     _field("word_spacing", "Word Space", "range", 0.0, min=-4, max=24, step=0.5, suffix="px"),
                     _field("max_width_pct", "Max Width", "range", 88, min=35, max=98, step=1, suffix="%"),
+                    _field(
+                        "text_align", "Text Alignment", "select", "auto",
+                        options=[
+                            {"value": "auto", "label": "Auto (From Layout)"},
+                            {"value": "left", "label": "Left"},
+                            {"value": "center", "label": "Center"},
+                            {"value": "right", "label": "Right"},
+                        ],
+                        modes=["standard"],
+                    ),
+                    _field(
+                        "text_align", "Paragraph Alignment", "select", "justify",
+                        options=[
+                            {"value": "justify", "label": "Justify (Editorial)"},
+                            {"value": "justify_center", "label": "Justify (Center Last)"},
+                            {"value": "left", "label": "Left"},
+                            {"value": "center", "label": "Center"},
+                            {"value": "right", "label": "Right"},
+                        ],
+                        modes=["paragraph"],
+                        rgba_trigger=["justify", "justify_center"],
+                    ),
                     _field("rotation", "Rotation", "range", 0.0, min=-25, max=25, step=1, suffix="°"),
                     _field("primary_color", "Primary Color", "color", "#FFFFFF"),
                     _field("gradient_colors", "Gradient Colors", "gradient", ["#FFFFFF", "#A5F3FC"], show_when={"fill_mode": "gradient"}),
@@ -279,6 +319,39 @@ STYLE_TABS_SCHEMA: list[dict[str, Any]] = [
                     _field("emoji_bounce", "Emoji Bounce", "toggle", True),
                 ],
             },
+            {
+                "id": "sfx",
+                "title": "Keyboard & Word Sound FX (Optional)",
+                "fields": [
+                    _field("enabled", "Enable Per-Word Keyboard Sound", "toggle", False),
+                    _field(
+                        "preset", "Sound Style / Master Pack", "sfx", "mech_thock",
+                        options=[
+                            {"value": "mech_thock", "label": "Mechanical Thock (Creamy)"},
+                            {"value": "mech_click", "label": "Mechanical Click (Crisp)"},
+                            {"value": "typewriter", "label": "Vintage Typewriter"},
+                            {"value": "soft_tap", "label": "Soft Laptop Key Tap"},
+                            {"value": "pop_tick", "label": "Minimal UI Pop / Tick"},
+                        ],
+                        show_when={"enabled": True},
+                    ),
+                    _field(
+                        "trigger", "Trigger Mode", "select", "per_word",
+                        options=[
+                            {"value": "per_word", "label": "Fixed Clicks / Word"},
+                            {"value": "per_alphabet", "label": "By Letters (Realistic)"},
+                            {"value": "every_2nd_word", "label": "Subtle (Every 2nd Word)"},
+                            {"value": "marked_only", "label": "Marked Words Only"},
+                        ],
+                        show_when={"enabled": True},
+                    ),
+                    _field("hits_per_word", "Clicks / Word", "range", 1, min=1, max=4, step=1, show_when={"enabled": True, "trigger": "per_word"}),
+                    _field("chars_per_click", "Letters / Click (÷N)", "range", 2, min=1, max=4, step=1, show_when={"enabled": True, "trigger": ["per_alphabet", "per_word_burst"]}, hint="Divide word letters by N (e.g. ÷2: 5 letters→2 clicks, 10 letters→5 clicks; min 1/word)"),
+                    _field("volume", "Sound Volume", "range", 0.55, min=0.1, max=1.0, step=0.05, show_when={"enabled": True}),
+                    _field("pitch_variance", "Natural Variation", "range", 0.08, min=0.0, max=0.25, step=0.01, show_when={"enabled": True}),
+                    _field("custom_path", "Custom SFX Path", "text", "", placeholder="03_Audio/keyclick.wav", show_when={"preset": "custom"}),
+                ],
+            },
         ],
     },
     {
@@ -375,6 +448,10 @@ def get_default_style_dict() -> dict[str, Any]:
                     sec_dict.setdefault("reference_width", 1920)
                     sec_dict.setdefault("reference_height", 1080)
                 else:
+                    modes = fld.get("modes")
+                    # Preserve standard defaults when a key has both standard & paragraph specs
+                    if modes and "standard" not in modes and fld["key"] in sec_dict:
+                        continue
                     sec_dict[fld["key"]] = deepcopy(fld["default"])
     out["layout"].setdefault("alignment", 2)
     out["layout"].setdefault("anchor", "center")
@@ -398,6 +475,8 @@ def deep_merge_preserving_extras(defaults: dict[str, Any], incoming: dict[str, A
 
 def style_triggers_rgba_engine(style_dict: dict[str, Any]) -> bool:
     """Auto-detect from STYLE_TABS_SCHEMA whether any active setting requires rgba_pro."""
+    if isinstance(style_dict.get("pacing"), dict) and style_dict["pacing"].get("display_mode") == "paragraph_reveal":
+        return True
     for tab in STYLE_TABS_SCHEMA:
         for sec in tab["sections"]:
             sec_data = style_dict.get(sec["id"])
@@ -467,6 +546,142 @@ def get_style_schema_payload() -> dict[str, Any]:
     }
 
 
+def get_null_style_dict(mode: str | None = None) -> dict[str, Any]:
+    """
+    Derive a complete v3 config blueprint for AI designers (Gemini/ChatGPT/Claude) where
+    EVERY single field for the selected mode ('standard' | 'paragraph' | None) is present
+    and set to None (JSON null) so the AI designs cleanly from scratch.
+    """
+    clean_mode = str(mode or "").strip().lower() if mode else None
+    out: dict[str, Any] = {}
+    for tab in STYLE_TABS_SCHEMA:
+        for sec in tab["sections"]:
+            sec_dict = out.setdefault(sec["id"], {})
+            if sec["id"] == "pacing" and clean_mode == "paragraph":
+                sec_dict.setdefault("display_mode", None)
+            for fld in sec["fields"]:
+                f_modes = fld.get("modes")
+                if clean_mode and f_modes and clean_mode not in f_modes:
+                    continue
+                if fld["type"] == "ref_res":
+                    sec_dict["reference_width"] = None
+                    sec_dict["reference_height"] = None
+                else:
+                    sec_dict[fld["key"]] = None
+    if "layout" in out:
+        out["layout"].setdefault("alignment", None)
+        out["layout"].setdefault("anchor", None)
+    return out
+
+
+def get_null_preset_template(mode: str = "standard") -> dict[str, Any]:
+    """Complete all-null v3 preset blueprint for Gemini / AI prompt generation."""
+    clean_mode = "paragraph" if str(mode or "").strip().lower() == "paragraph" else "standard"
+    return {
+        "schema_version": PRESET_SCHEMA_VERSION,
+        "name": None,
+        "category": None,
+        "role": None,
+        "tags": [],
+        "description": None,
+        "config": get_null_style_dict(clean_mode),
+    }
+
+
+def build_full_schema_field_guide(mode: str = "standard") -> str:
+    """
+    Auto-generate a complete, human- & LLM-readable specification of EVERY section, key,
+    type, valid enum, numeric min..max range, unit, and conditional rule from STYLE_TABS_SCHEMA.
+    """
+    clean_mode = "paragraph" if str(mode or "").strip().lower() == "paragraph" else "standard"
+    lines: list[str] = [
+        "### Top-Level Preset Metadata",
+        f'- `schema_version`: string (REQUIRED: "{PRESET_SCHEMA_VERSION}")',
+        '- `name`: string (REQUIRED, unique preset title, e.g. "Cinematic Editorial Gold")',
+        (
+            '- `category`: string (REQUIRED for Paragraph mode: "Full Paragraph" or "Paragraph & Editorial")'
+            if clean_mode == "paragraph"
+            else '- `category`: string (e.g. "Shorts Viral", "Documentary", "Neon & Glow", "Classic", "Glassmorphism", "Hook"; do NOT include "Paragraph")'
+        ),
+        '- `role`: enum (`"subtitle"` | `"hook"` | `"title_card"`)',
+        '- `tags`: string[] (2-5 short lowercase keywords)',
+        '- `description`: string (1 concise sentence explaining the visual style)',
+        "",
+    ]
+
+    for tab in STYLE_TABS_SCHEMA:
+        for sec in tab["sections"]:
+            sec_lines: list[str] = []
+            if sec["id"] == "pacing" and clean_mode == "paragraph":
+                sec_lines.append(
+                    '- `config.pacing.display_mode`: enum (REQUIRED: `"paragraph_reveal"`) — enables full-screen word-by-word paragraph layout'
+                )
+            for fld in sec["fields"]:
+                f_modes = fld.get("modes")
+                if f_modes and clean_mode not in f_modes:
+                    continue
+                key = fld["key"]
+                ftype = fld["type"]
+                label = fld["label"]
+                hint = fld.get("hint") or ""
+                show_when = fld.get("show_when")
+                cond_note = ""
+                if isinstance(show_when, dict) and show_when:
+                    parts = [
+                        f"{k}={'|'.join(str(x) for x in v) if isinstance(v, list) else v}"
+                        for k, v in show_when.items()
+                    ]
+                    cond_note = f" [only active when {', '.join(parts)}]"
+
+                if ftype == "ref_res":
+                    sec_lines.append(
+                        "- `config.layout.reference_width` & `config.layout.reference_height`: integer px "
+                        "(e.g. 1920x1080 for 16:9, 1080x1920 for 9:16 Shorts, 1080x1080 for 1:1, 1080x1350 for 4:5) — authored base canvas size"
+                    )
+                    continue
+
+                if ftype in ("select", "sfx"):
+                    opts = " | ".join(f'"{o["value"]}"' for o in (fld.get("options") or []))
+                    desc = (
+                        f'enum ({opts} | "custom:<filename>" | "pack:<pack_id>")'
+                        if ftype == "sfx"
+                        else f"enum ({opts})"
+                    )
+                elif ftype == "range":
+                    lo = fld.get("min", 0)
+                    hi = fld.get("max", 100)
+                    step = fld.get("step", 1)
+                    suf = fld.get("suffix", "")
+                    desc = f"number ({lo}..{hi}{suf}, step {step})"
+                elif ftype == "toggle":
+                    desc = "boolean (true | false)"
+                elif ftype == "color":
+                    desc = 'hex color string ("#RRGGBB")'
+                elif ftype == "gradient":
+                    desc = 'array of 2-4 hex colors (e.g. ["#FFFFFF", "#38BDF8"])'
+                elif ftype == "font":
+                    desc = 'font family string (e.g. "Noto Sans", "Liberation Sans", "DejaVu Sans", "Montserrat", "Bebas Neue", "Playfair Display")'
+                else:
+                    desc = "string"
+
+                extra = f" — {label}" + (f" ({hint})" if hint else "") + cond_note
+                sec_lines.append(f"- `config.{sec['id']}.{key}`: {desc}{extra}")
+
+            if sec["id"] == "layout":
+                sec_lines.append(
+                    "- `config.layout.alignment`: integer 1..9 (ASS numpad anchor: 1=bottom-left, 2=bottom-center, 3=bottom-right, "
+                    "4=mid-left, 5=center, 6=mid-right, 7=top-left, 8=top-center, 9=top-right)"
+                )
+                sec_lines.append('- `config.layout.anchor`: string (`"center"`)')
+
+            if sec_lines:
+                lines.append(f"### Section `config.{sec['id']}` — {sec['title']}")
+                lines.extend(sec_lines)
+                lines.append("")
+
+    return "\n".join(lines).strip()
+
+
 def build_schema_enum_summary() -> str:
     """Auto-generate enum reference text directly from STYLE_TABS_SCHEMA for AI preset prompts."""
     lines = ["- role: subtitle | hook | title_card"]
@@ -476,6 +691,7 @@ def build_schema_enum_summary() -> str:
                 opts = fld.get("options")
                 if opts:
                     vals = " | ".join(o["value"] for o in opts)
-                    lines.append(f"- {sec['id']}.{fld['key']}: {vals}")
+                    mode_tag = f" ({'/'.join(fld['modes'])})" if fld.get("modes") else ""
+                    lines.append(f"- {sec['id']}.{fld['key']}{mode_tag}: {vals}")
     lines.append("- layout.alignment: 1..9 (ASS numpad: 2=bottom-center, 5=center, 8=top-center)")
     return "\n".join(lines)

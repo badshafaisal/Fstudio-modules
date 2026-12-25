@@ -1,7 +1,6 @@
-import os
 from pathlib import Path
 from fastapi import HTTPException
-from backend.app.core.path_guard import resolve_safe_path
+from backend.app.core.path_guard import resolve_safe_path, safe_write_bytes
 from backend.app.shared.file_helpers import AUDIO_EXTS, IMAGE_EXTS, VIDEO_EXTS
 
 MAX_TEXT_BYTES = 5 * 1024 * 1024  # 5 MB safety limit
@@ -73,17 +72,9 @@ def save_text_service(rel_path: str, content: str) -> dict:
     if len(encoded) > MAX_TEXT_BYTES:
         raise HTTPException(status_code=413, detail="Text content exceeds 5 MB limit.")
 
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = target.with_name(f".{target.name}.fstudio.tmp")
     try:
-        tmp_path.write_bytes(encoded)
-        os.replace(tmp_path, target)
+        safe_write_bytes(target, encoded)
     except OSError as exc:
-        try:
-            if tmp_path.exists():
-                tmp_path.unlink()
-        except OSError:
-            pass
         raise HTTPException(status_code=500, detail=f"Failed to save file: {exc}") from exc
 
     stat = target.stat()

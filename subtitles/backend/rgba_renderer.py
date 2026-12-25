@@ -18,6 +18,13 @@ from .motion_math import (
     interpolate_rect,
     reference_scale_factor,
 )
+from .paragraph_layout import (
+    auto_contrast_text_color,
+    build_marker_runs,
+    compute_cue_layout,
+    fit_paragraph_font_px,
+    position_word_boxes,
+)
 from .rgba_primitives import (
     apply_alpha_scale,
     apply_rgb_glitch,
@@ -26,7 +33,6 @@ from .rgba_primitives import (
     load_emoji_font,
     load_font,
     make_linear_gradient,
-    measure_word_width,
     pillow_supports_raqm,
     render_backdrop_layer,
     tint_from_alpha,
@@ -60,8 +66,8 @@ def _render_cue_patch(
     bold = typo.font_weight >= 600
     font = load_font(typo.font_family, font_px, bold=bold, italic=typo.italic)
     letter_sp = typo.letter_spacing * sf
-    space_w = max(4.0, font_px * 0.28 + typo.word_spacing * sf)
-    line_h = max(font_px, int(round(font_px * typo.line_height)))
+    space_w = max(2.0, font_px * 0.28 + typo.word_spacing * sf)
+    line_h = max(int(round(font_px * 0.75)), int(round(font_px * typo.line_height)))
 
     words = [w for w in seg.words if (w.text or "").strip()]
     if not words:
@@ -74,52 +80,40 @@ def _render_cue_patch(
     active_idx: int | None = None
     prev_idx: int | None = None
     word_progress = 1.0
-    if aw.enabled or style.pacing.display_mode == "build_up" or style.motion.enter_type == "typewriter":
+    is_para = style.pacing.display_mode == "paragraph_reveal"
+    is_wbw = style.pacing.display_mode == "word_by_word"
+    is_bu = style.pacing.display_mode == "build_up" or style.motion.enter_type == "typewriter"
+    if aw.enabled or is_bu or is_para or is_wbw:
         for i, w in enumerate(words):
             if t_orig >= float(w.start) - 0.015:
                 active_idx = i
                 prev_idx = i - 1 if i > 0 else None
                 word_progress = clamp01((t_orig - float(w.start)) / max(0.04, float(w.end) - float(w.start)))
 
-    is_wbw = style.pacing.display_mode == "word_by_word"
-    is_bu = style.pacing.display_mode == "build_up" or style.motion.enter_type == "typewriter"
     cur_pos = active_idx if active_idx is not None else 0
     if is_wbw:
-        visible_words = [words[min(cur_pos, len(words) - 1)]]
+        layout_words = [words[min(cur_pos, len(words) - 1)]]
         active_idx = 0
         prev_idx = None
-    elif is_bu:
-        visible_words = words[: cur_pos + 1]
+    elif is_bu and not is_para:
+        layout_words = words[: cur_pos + 1]
     else:
-        visible_words = words
-    lines = wrap_words_into_lines(visible_words, style.pacing)
-    if not lines:
-        return None
+        # In chunk AND paragraph_reveal, measure ALL words first so justified slots stay 100% locked!
+        layout_words = words
 
     ddraw = ImageDraw.Draw(Image.new("RGBA", (8, 8), (0, 0, 0, 0)))
-    measured_lines: list[list[dict[str, Any]]] = []
-    line_widths: list[float] = []
-    flat_i = 0
-    for lw in lines:
-        row_items: list[dict[str, Any]] = []
-        row_w = 0.0
-        for j, w in enumerate(lw):
-            raw_t = strip_word_punctuation(w.text) if style.pacing.strip_punctuation else w.text
-            disp = apply_text_transform(raw_t, typo.text_transform)
-            if not disp:
-                continue
-            ww, wh = measure_word_width(ddraw, disp, font, letter_sp)
-            row_items.append({"word": w, "text": disp, "idx": flat_i, "w": ww, "h": max(wh, font_px)})
-            row_w += ww + (space_w if j > 0 else 0.0)
-            flat_i += 1
-        if row_items:
-            measured_lines.append(row_items)
-            line_widths.append(row_w)
+    if is_para and bool(getattr(style.pacing, "auto_fit_frame", False)):
+        font_px = fit_paragraph_font_px(layout_words, style, ddraw, font_px, sf, canvas_w, canvas_h)
+        font = load_font(typo.font_family, font_px, bold=bold, italic=typo.italic)
+        space_w = max(2.0, font_px * 0.28 + typo.word_spacing * sf)
+        line_h = max(int(round(font_px * 0.75)), int(round(font_px * typo.line_height)))
+
+    measured_lines, line_widths, block_w, block_h, eff_align = compute_cue_layout(
+        layout_words, style, ddraw, font, font_px, letter_sp, space_w, line_h, canvas_w
+    )
     if not measured_lines:
         return None
 
-    block_w = max(line_widths)
-    block_h = len(measured_lines) * line_h
     pad_margin = int(round(max(
         48.0,
         (bp.padding_x + bp.padding_y + gl.blur * 2.2 + gl.spread + sh.blur * 2.0
@@ -134,17 +128,36 @@ def _render_cue_patch(
     origin_y = pad_margin + extra_top
 
     col_align = (style.layout.alignment - 1) % 3
-    word_boxes: list[dict[str, Any]] = []
-    line_boxes: list[tuple[float, float, float, float]] = []
-    for r_idx, row_items in enumerate(measured_lines):
-        rw = line_widths[r_idx]
-        sx = float(pad_margin if col_align == 0 else (pad_margin + block_w - rw if col_align == 2 else pad_margin + (block_w - rw) * 0.5))
-        sy = float(origin_y + r_idx * line_h)
-        line_boxes.append((sx, sy, sx + rw, sy + font_px * 1.08))
-        cx = sx
-        for item in row_items:
-            word_boxes.append({**item, "x": cx, "y": sy, "row": r_idx})
-            cx += item["w"] + space_w
+    word_boxes, line_boxes = position_word_boxes(
+        measured_lines, line_widths, block_w, eff_align, pad_margin, origin_y, line_h, font_px, space_w
+    )
+
+    reveal_mode = str(getattr(style.pacing, "word_reveal_mode", "fade_in") or "fade_in")
+    reveal_ms = max(30.0, float(getattr(style.pacing, "word_reveal_ms", 110) or 110))
+    drawn_boxes: list[dict[str, Any]] = []
+    for wb in word_boxes:
+        idx = wb["idx"]
+        w = wb["word"]
+        reveal_op = 1.0
+        reveal_scale = 1.0
+        if is_para:
+            if active_idx is None or idx > active_idx:
+                if reveal_mode == "ghost_preview":
+                    reveal_op = clamp01(float(aw.upcoming_opacity or 0.22))
+                else:
+                    continue
+            else:
+                since_ms = max(0.0, (t_orig - float(w.start)) * 1000.0)
+                rt = clamp01(since_ms / reveal_ms) if reveal_mode != "instant" else 1.0
+                if reveal_mode == "fade_in":
+                    reveal_op = rt
+                elif reveal_mode == "pop_in":
+                    reveal_op = rt
+                    reveal_scale = 0.86 + 0.14 * (1.0 - (1.0 - rt) ** 3)
+                elif reveal_mode == "ghost_preview":
+                    base_g = clamp01(float(aw.upcoming_opacity or 0.22))
+                    reveal_op = base_g + (1.0 - base_g) * rt
+        drawn_boxes.append({**wb, "reveal_op": reveal_op, "reveal_scale": reveal_scale})
 
     patch = Image.new("RGBA", (patch_w, patch_h), (0, 0, 0, 0))
     hook_ctx = {
@@ -185,16 +198,37 @@ def _render_cue_patch(
         ImageDraw.Draw(pl).rounded_rectangle(draw_rect, radius=int(round(aw.pill_radius * sf)), fill=hex_to_rgba(aw.pill_bg_color, 1.0))
         patch = Image.alpha_composite(patch, pl)
 
-    for wb in word_boxes:
-        if wb["word"].marker:
-            ppx, ppy = aw.pill_padding_x * sf, aw.pill_padding_y * sf
-            ml = Image.new("RGBA", (patch_w, patch_h), (0, 0, 0, 0))
-            ImageDraw.Draw(ml).rounded_rectangle(
-                (wb["x"] - ppx, wb["y"] - ppy, wb["x"] + wb["w"] + ppx, wb["y"] + font_px * 1.08 + ppy),
-                radius=int(round(aw.pill_radius * sf)),
-                fill=hex_to_rgba(aw.marker_bg_color, 1.0),
+    # 2b. Per-Word & Continuous Phrase Custom Markers (box | brush | underline)
+    for run in build_marker_runs(drawn_boxes, aw.marker_bg_color):
+        ppx, ppy = aw.pill_padding_x * sf * 0.65, aw.pill_padding_y * sf * 0.65
+        ml = Image.new("RGBA", (patch_w, patch_h), (0, 0, 0, 0))
+        md = ImageDraw.Draw(ml)
+        rop = clamp01(run["opacity"])
+        if run["style"] == "underline":
+            uh = max(4, int(round(font_px * 0.16)))
+            uy = int(round(run["y0"] + font_px * 0.96))
+            md.rounded_rectangle(
+                (run["x0"] - ppx * 0.3, uy, run["x1"] + ppx * 0.3, uy + uh),
+                radius=max(2, uh // 2),
+                fill=hex_to_rgba(run["color"], 0.92 * rop),
             )
-            patch = Image.alpha_composite(patch, ml)
+        elif run["style"] == "brush":
+            by0 = run["y0"] + font_px * 0.18
+            by1 = run["y0"] + font_px * 1.08
+            poly = [
+                (run["x0"] - ppx * 0.8, by0 + 2 * sf),
+                (run["x1"] + ppx * 0.9, by0 - 2 * sf),
+                (run["x1"] + ppx * 0.6, by1),
+                (run["x0"] - ppx * 1.1, by1 + 2 * sf),
+            ]
+            md.polygon(poly, fill=hex_to_rgba(run["color"], 0.82 * rop))
+        else:
+            md.rounded_rectangle(
+                (run["x0"] - ppx, run["y0"] - ppy, run["x1"] + ppx, run["y0"] + font_px * 1.08 + ppy),
+                radius=int(round(aw.pill_radius * sf)),
+                fill=hex_to_rgba(run["color"], rop),
+            )
+        patch = Image.alpha_composite(patch, ml)
 
     # 3. Foreground Words + Masks
     fg_layer = Image.new("RGBA", (patch_w, patch_h), (0, 0, 0, 0))
@@ -204,14 +238,18 @@ def _render_cue_patch(
     sticker_w = max(0, int(round(out.sticker_width * sf))) if out.sticker_enabled else 0
     out_rgba, sticker_rgba = hex_to_rgba(out.color, out.opacity), hex_to_rgba(out.sticker_color, 1.0)
 
-    for wb in word_boxes:
+    for wb in drawn_boxes:
         w, idx, disp = wb["word"], wb["idx"], wb["text"]
         is_cur = active_idx is not None and idx == active_idx
         is_spoken = active_idx is not None and idx < active_idx
         is_upcoming = active_idx is not None and idx > active_idx
 
-        w_op = aw.upcoming_opacity if (aw.enabled and is_upcoming) else 1.0
-        w_scale = (float(aw.emphasis_scale) / 100.0) if w.emphasis else ((float(aw.pop_scale) / 100.0) if (aw.enabled and (is_cur or w.highlight)) else 1.0)
+        base_op = aw.upcoming_opacity if (aw.enabled and is_upcoming and not is_para) else 1.0
+        w_op = clamp01(base_op * float(wb.get("reveal_op", 1.0)))
+        if w_op <= 0.01:
+            continue
+        base_scale = (float(aw.emphasis_scale) / 100.0) if w.emphasis else ((float(aw.pop_scale) / 100.0) if (aw.enabled and (is_cur or w.highlight)) else 1.0)
+        w_scale = base_scale * float(wb.get("reveal_scale", 1.0))
         w_dy = float(aw.y_offset_px) * sf if (aw.enabled and (is_cur or w.highlight)) else 0.0
         w_rot = deterministic_jitter_angle(f"{seg.id}:{idx}:{w.text}", aw.jitter_rotation_deg) if (aw.enabled and is_cur and aw.jitter_rotation_deg > 0.1) else 0.0
 
@@ -222,9 +260,19 @@ def _render_cue_patch(
         w_img = Image.new("RGBA", (mw, mh), (0, 0, 0, 0))
         wd = ImageDraw.Draw(w_img)
 
+        m_style = str(getattr(w, "marker_style", "") or "box").strip().lower()
+        m_color = str(getattr(w, "marker_color", "") or aw.marker_bg_color or "#EF4444").strip()
+        m_text_col = str(getattr(w, "marker_text_color", "") or "").strip()
+
         use_grad = typo.fill_mode == "gradient" and not w.marker and not w.emphasis and not (aw.enabled and is_cur and aw.mode in {"color", "pill"})
         if w.marker:
-            fill_col = hex_to_rgba(aw.marker_text_color, w_op)
+            if m_style == "text":
+                fill_col = hex_to_rgba(m_color, w_op)
+            elif m_style == "underline":
+                fill_col = hex_to_rgba(m_text_col or typo.primary_color, w_op)
+            else:
+                resolved_mt = m_text_col or (auto_contrast_text_color(m_color) if getattr(w, "marker_color", "") else aw.marker_text_color)
+                fill_col = hex_to_rgba(resolved_mt, w_op)
         elif w.emphasis:
             fill_col = hex_to_rgba(aw.emphasis_color, w_op)
         elif aw.enabled and (is_cur or w.highlight) and aw.mode in {"color", "pill", "underline", "glow_only"}:
@@ -374,16 +422,21 @@ def iter_rgba_frames(
             for s in visible:
                 st = resolved_styles[s.id]
                 el_ms, rem_ms = (t_orig - float(s.start)) * 1000.0, (float(s.end) - t_orig) * 1000.0
+                wi = max((i for i, wd in enumerate(s.words) if t_orig >= float(wd.start) - 0.015), default=-1)
+                para_anim = False
+                if st.pacing.display_mode == "paragraph_reveal" and wi >= 0 and getattr(st.pacing, "word_reveal_mode", "fade_in") != "instant":
+                    w_since = (t_orig - float(s.words[wi].start)) * 1000.0
+                    para_anim = -20.0 <= w_since <= float(getattr(st.pacing, "word_reveal_ms", 110) or 110) + 35.0
                 animating = (
                     el_ms <= max(st.motion.duration_ms, st.motion.fade_in_ms) + 40
                     or rem_ms <= max(st.motion.fade_out_ms, 100) + 40
                     or st.motion.ambient_effect != "none"
+                    or para_anim
                     or (st.active_word.enabled and st.active_word.mode in {"pill", "karaoke_fill"} and (st.active_word.pill_sliding or st.active_word.mode == "karaoke_fill"))
                 )
                 if animating:
                     key_parts.append(f"{s.id}:f{f_idx}")
                 else:
-                    wi = max((i for i, wd in enumerate(s.words) if t_orig >= float(wd.start) - 0.015), default=-1)
                     key_parts.append(f"{s.id}:w{wi}")
             ckey = "|".join(key_parts)
             if ckey == last_key:

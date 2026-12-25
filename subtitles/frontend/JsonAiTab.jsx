@@ -85,6 +85,7 @@ function extractPresetFromParsed(parsed) {
 export default function JsonAiTab({
   presetId = null,
   revisionCount = 0,
+  presetMode = 'standard',
   meta,
   style,
   styleSchema,
@@ -226,13 +227,39 @@ export default function JsonAiTab({
   const handleEmptyTemplate = () => {
     const blankMeta = buildEmptyPresetMeta()
     const blankStyle = buildEmptyStyleV3(styleSchema)
+    if (presetMode === 'paragraph') {
+      blankMeta.category = 'Full Paragraph'
+      blankMeta.role = 'subtitle'
+      blankStyle.pacing = {
+        ...(blankStyle.pacing || {}),
+        display_mode: 'paragraph_reveal',
+        auto_fit_frame: true,
+        max_lines: 12,
+        paragraph_max_words: 65,
+      }
+      blankStyle.typography = {
+        ...(blankStyle.typography || {}),
+        text_align: 'justify',
+        max_width_pct: 92,
+      }
+      blankStyle.layout = {
+        ...(blankStyle.layout || {}),
+        alignment: 5,
+        pos_x: 0.5,
+        pos_y: 0.5,
+      }
+    }
     const formatted = serializePresetJson(blankMeta, blankStyle)
     pushUndo(jsonText)
     lastSyncedSignatureRef.current = formatted
     setJsonText(formatted)
     onReplaceAllFromJson({ meta: blankMeta, style: blankStyle })
     setErr('')
-    setMsg('Loaded empty preset template (all fields blank).')
+    setMsg(
+      presetMode === 'paragraph'
+        ? 'Loaded Full-Screen Paragraph JSON template.'
+        : 'Loaded empty Standard preset template (all fields blank).'
+    )
   }
 
   const handleUndo = () => {
@@ -271,12 +298,18 @@ export default function JsonAiTab({
 
   const handleCopyAiPrompt = async () => {
     try {
-      const res = await fetch(`${API_URL}/api/subtitles/presets/schema`)
+      const res = await fetch(`${API_URL}/api/subtitles/presets/schema?mode=${encodeURIComponent(presetMode)}`)
       const data = await res.json()
-      const fullPrompt = `${data.ai_prompt_prefix}${JSON.stringify(data.example_preset, null, 2)}`
+      const fullPrompt =
+        data.ai_master_prompt ||
+        `${data.ai_prompt_prefix || ''}${JSON.stringify(data.null_template || data.empty_template || data.example_preset, null, 2)}`
       await navigator.clipboard.writeText(fullPrompt)
       setCopiedKey('prompt')
-      setTimeout(() => setCopiedKey(''), 1800)
+      setErr('')
+      setMsg(
+        `Copied complete Gemini AI Prompt (${presetMode === 'paragraph' ? 'Paragraph' : 'Standard'} · all fields + null blueprint).`
+      )
+      setTimeout(() => setCopiedKey(''), 2000)
     } catch {
       setErr('Could not copy AI prompt to clipboard.')
     }
@@ -303,11 +336,35 @@ export default function JsonAiTab({
       editorRef.current?.jumpToLine(check.line, check.col)
       return
     }
+    // Tag imported JSON cleanly for the active modal mode (Standard vs Full-Screen Paragraph)
+    const normalizeForMode = (item) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return item
+      const copy = structuredClone(item)
+      const cfg = copy.config && typeof copy.config === 'object' ? copy.config : (copy.config = {})
+      const pac = cfg.pacing && typeof cfg.pacing === 'object' ? cfg.pacing : (cfg.pacing = {})
+      if (presetMode === 'paragraph') {
+        pac.display_mode = 'paragraph_reveal'
+        if (!String(copy.category || '').toLowerCase().includes('paragraph')) {
+          copy.category = 'Full Paragraph'
+        }
+      } else if (pac.display_mode === 'paragraph_reveal') {
+        pac.display_mode = 'chunk'
+      }
+      return copy
+    }
+    const payloadObj = Array.isArray(check.value)
+      ? check.value.map(normalizeForMode)
+      : Array.isArray(check.value?.presets)
+      ? { ...check.value, presets: check.value.presets.map(normalizeForMode) }
+      : normalizeForMode(check.value)
+
     setImporting(true)
     try {
-      const res = await onImportToDb(jsonText, replaceExisting)
+      const res = await onImportToDb(JSON.stringify(payloadObj), replaceExisting)
       const count = res?.imported_count || 1
-      setMsg(`Imported ${count} preset${count === 1 ? '' : 's'} into SQLite DB.`)
+      setMsg(
+        `Imported ${count} ${presetMode === 'paragraph' ? 'Full-Screen Paragraph' : 'Standard'} preset${count === 1 ? '' : 's'} into DB.`
+      )
     } catch (e) {
       setErr(e.message)
     } finally {
@@ -393,9 +450,13 @@ export default function JsonAiTab({
             size="xs"
             icon={copiedKey === 'prompt' ? Check : Sparkles}
             onClick={handleCopyAiPrompt}
-            title="Copy AI schema prompt + example JSON"
+            title={`Copy complete Gemini AI Designer Prompt with all fields, ranges, enums & all-null JSON blueprint for ${presetMode === 'paragraph' ? 'Full-Screen Paragraph' : 'Standard (1–10w)'} mode`}
           >
-            {copiedKey === 'prompt' ? 'Copied Prompt' : 'AI Prompt'}
+            {copiedKey === 'prompt'
+              ? 'Copied Prompt'
+              : presetMode === 'paragraph'
+              ? 'AI Prompt (Paragraph)'
+              : 'AI Prompt (Standard)'}
           </Button>
           {presetId && (
             <Button

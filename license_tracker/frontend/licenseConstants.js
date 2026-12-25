@@ -39,8 +39,17 @@ export function todayIso() {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
 }
 
+export function normalizeWebUrl(raw) {
+  const s = String(raw || '').trim()
+  if (!s) return ''
+  if (/^https?:\/\//i.test(s)) return s
+  if (s.startsWith('//')) return `https:${s}`
+  if (/^[a-z0-9.-]+\.[a-z]{2,}(?::\d+)?(?:\/|\?|#|$)/i.test(s)) return `https://${s}`
+  return s
+}
+
 export function isDirectImageLink(rawUrl) {
-  const s = String(rawUrl || '').trim().toLowerCase()
+  const s = normalizeWebUrl(rawUrl).toLowerCase()
   if (!s.startsWith('http://') && !s.startsWith('https://')) return false
   try {
     const u = new URL(s)
@@ -99,7 +108,7 @@ export function getCcLicenseUrl(licenseType) {
 }
 
 export function buildWaybackSaveUrl(rawUrl) {
-  const s = String(rawUrl || '').trim()
+  const s = normalizeWebUrl(rawUrl)
   if (!s.startsWith('http://') && !s.startsWith('https://')) return ''
   return `https://web.archive.org/save/${s}`
 }

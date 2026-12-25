@@ -1,0 +1,55 @@
+{
+  "schema_version": "fstudio.module.v1",
+  "id": "image_tools",
+  "name": "Image Tools",
+  "version": "1.0.0",
+  "changelog": "Initial release: universal image converter (WebP/AVIF/PNG/JPG/BMP/TIFF/GIF/ICO), batch folder WebP -> PNG/JPG conversion, Target-KB & quality compression, proportional resize, EXIF auto-orient & metadata strip, Google Drive/rclone safe writes, and safe Keep/Trash/Delete original handling.",
+  "category": "Media & Audio",
+  "tagline": "Convert WebP/PNG/JPG/TIFF/GIF/ICO, resize & compress images in batch",
+  "description": "Fast, lossless-capable image studio: convert WebP or any image format into PNG, JPG, WebP, BMP, TIFF, GIF, or ICO (single or entire folders at once), compress to target KB, resize proportionally, preserve or flatten transparency cleanly, and manage originals safely.",
+  "icon": "Image",
+  "accent": "text-accent",
+  "order": 22,
+  "requires_gpu": false,
+  "min_core_version": "0.3.0",
+  "ui_slots": {
+    "sidebar": {
+      "label": "Image Tools",
+      "mode": "deck"
+    },
+    "deck": "ImageToolsDeck",
+    "preview_actions": [
+      {
+        "id": "convert_image",
+        "label": "Image Tools",
+        "icon": "Image",
+        "kinds": [
+          "image"
+        ],
+        "target_tool": "image_tools"
+      }
+    ]
+  },
+  "backend": {
+    "entry": "backend/router.py",
+    "api_prefix": "/api/image-tools",
+    "job_namespace": "image_tools"
+  },
+  "frontend": {
+    "entry": "frontend/index.jsx",
+    "prod_entry": "frontend/dist/index.mjs"
+  },
+  "dependencies": {
+    "python_env": "core",
+    "python_packages": [],
+    "npm_packages": []
+  },
+  "size_estimates_mb": {
+    "code": 0.05,
+    "python_deps": 0,
+    "default_model": 0
+  },
+  "models": [],
+  "db_tables": [],
+  "restart_on_uninstall": "never"
+}

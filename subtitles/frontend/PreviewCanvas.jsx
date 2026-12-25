@@ -3,11 +3,13 @@ import { Move, Pause, Play, Scan, Volume2, VolumeX } from 'lucide-react'
 import { rawFileUrl, videoStreamUrl } from '@fstudio/sdk'
 import { Badge, IconButton, Select } from '@fstudio/sdk'
 import SubtitleStageSurface, { STAGE_BACKGROUNDS } from './SubtitleStageSurface.jsx'
-import { formatClock, RATIO_PRESETS } from './subtitleUtils.js'
+import { computeWordHitOffsets, playKeyboardPreviewHit } from './sfxPreview.js'
+import { formatClock, RATIO_PRESETS, resolveEffectiveCueStyle } from './subtitleUtils.js'
 
 export default function PreviewCanvas({
   draft,
   presetsById,
+  sfxLibrary = null,
   sourceItem,
   currentTime,
   onTimeChange,
@@ -22,6 +24,7 @@ export default function PreviewCanvas({
   const surfaceRef = useRef(null)
   const mediaRef = useRef(null)
   const timeRef = useRef(currentTime)
+  const prevSfxTimeRef = useRef(-1)
   timeRef.current = currentTime
 
   const [playing, setPlaying] = useState(false)
@@ -58,20 +61,57 @@ export default function PreviewCanvas({
     onTimeChange(seekTarget.time)
   }, [seekTarget, onTimeChange])
 
-  // 60fps animation loop synced to media playback via the shared SubtitleStageSurface painter
+  // 60fps animation loop synced to media playback + live Web Audio keyboard SFX on word crossings
   useEffect(() => {
-    if (!playing) return
+    if (!playing) {
+      prevSfxTimeRef.current = -1
+      return
+    }
     let rafId = 0
     const tick = () => {
       const el = mediaRef.current
       const t = el ? el.currentTime : timeRef.current
+      const prevT = prevSfxTimeRef.current
+      if (!muted && prevT >= 0 && t > prevT && t - prevT < 0.25 && draft?.segments?.length) {
+        for (const seg of draft.segments) {
+          if (!seg.enabled || t < Number(seg.start) - 0.05 || prevT > Number(seg.end) + 0.05) continue
+          const eff = resolveEffectiveCueStyle(draft.style, seg, presetsById)
+          const sfx = eff?.sfx
+          if (!sfx?.enabled) continue
+          const words = seg.words || []
+          for (let wIdx = 0; wIdx < words.length; wIdx++) {
+            const w = words[wIdx]
+            const ws = Number(w.start || 0)
+            if (ws > prevT && ws <= t) {
+              const wDur = Math.max(0.05, Number(w.end || ws + 0.22) - ws)
+              const hits = computeWordHitOffsets(w.text, wDur, {
+                trigger: sfx.trigger,
+                hitsPerWord: sfx.hits_per_word,
+                charsPerClick: sfx.chars_per_click,
+                wordIdx: wIdx,
+                isMarked: Boolean(w.marker || w.emphasis || w.highlight),
+              })
+              for (const h of hits) {
+                playKeyboardPreviewHit(
+                  sfx.preset,
+                  Number(sfx.volume || 0.55) * h.velMult,
+                  sfx.pitch_variance,
+                  sfxLibrary,
+                  h.offsetSec
+                )
+              }
+            }
+          }
+        }
+      }
+      prevSfxTimeRef.current = t
       onTimeChange(t)
       surfaceRef.current?.paintFrame(t, true)
       rafId = requestAnimationFrame(tick)
     }
     rafId = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(rafId)
-  }, [onTimeChange, playing])
+  }, [draft, muted, onTimeChange, playing, presetsById, sfxLibrary])
 
   const togglePlay = () => {
     const el = mediaRef.current

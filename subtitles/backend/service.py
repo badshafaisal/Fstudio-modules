@@ -4,7 +4,7 @@ import shutil
 from fastapi import HTTPException
 from backend.app.core.config import settings
 from backend.app.core.job_queue import job_queue
-from backend.app.core.path_guard import resolve_safe_dir, resolve_safe_path, to_project_rel
+from backend.app.core.path_guard import resolve_safe_dir, resolve_safe_path, safe_write_bytes, safe_write_text, to_project_rel
 from backend.app.shared.ffmpeg_client import (
     generate_minimal_preview_mp4,
     preview_cache_path,
@@ -13,7 +13,7 @@ from backend.app.shared.ffmpeg_client import (
 )
 from backend.app.shared.file_helpers import sanitize_stem, unique_dest_path
 from backend.app.shared.gpu_detect import active_compute_device, get_cuda_device_count
-from .alpha_export import check_alpha_render_support, render_alpha_mov
+from .alpha_export import check_alpha_render_support, render_alpha_mov, render_burned_mp4
 from .ass_builder import build_srt
 from .draft_cache import DRAFT_SUFFIX, build_draft, load_draft_by_rel_path, save_draft_file
 from .presets_repo import get_preset, list_presets
@@ -24,6 +24,7 @@ from .schemas import (
     SubtitleStyleConfig,
     TranscribeRequest,
 )
+from .sfx_engine import draft_has_sfx_enabled, render_sfx_wav
 from .transcriber import (
     SUPPORTED_LANGUAGES,
     extract_audio_16k_wav,
@@ -137,10 +138,7 @@ def _resolve_default_subtitles_folder(source_rel_path: str, explicit_target: str
 
 
 def _write_srt_file(draft: SubtitleDraft, dest_srt: Path) -> str:
-    dest_srt.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest_srt.with_suffix(".srt.tmp")
-    tmp.write_text(build_srt(draft), encoding="utf-8")
-    tmp.replace(dest_srt)
+    safe_write_text(dest_srt, build_srt(draft))
     return to_project_rel(dest_srt)
 
 
@@ -165,6 +163,114 @@ def _run_with_heavy_slot(fn, job_id: str, *args) -> None:
         job_queue.finish_cleanup(job_id)
 
 
+def _execute_subtitle_exports(
+    job_id: str,
+    draft: SubtitleDraft,
+    src_path: Path,
+    dest_dir: Path,
+    work_dir: Path,
+    stem: str,
+    *,
+    export_mode: str,
+    alpha_codec: str,
+    render_engine: str,
+    embed_sfx: bool,
+    export_sfx_separate: bool,
+    pct_base: float,
+) -> dict[str, str]:
+    """Shared export runner for SRT, Alpha .mov (+ optional PCM SFX), Burned .mp4 (+ optional SFX mix), and Standalone SFX .wav."""
+    wants_mov = export_mode in {"mov", "both"}
+    wants_mp4 = export_mode == "mp4_burned"
+    wants_srt = export_mode in {"srt", "both"}
+    wants_sfx_only = export_mode == "sfx_only"
+
+    srt_rel = ""
+    mov_rel = ""
+    mp4_rel = ""
+    sfx_rel = ""
+
+    presets_map = _load_presets_map() if (wants_mov or wants_mp4 or wants_sfx_only or export_sfx_separate) else None
+    sfx_enabled = draft_has_sfx_enabled(draft, presets_map)
+    need_sfx_wav = (
+        wants_sfx_only
+        or (export_sfx_separate and sfx_enabled)
+        or ((wants_mov or wants_mp4) and embed_sfx and sfx_enabled)
+    )
+    tmp_sfx_wav: Path | None = None
+    if need_sfx_wav:
+        job_queue.update(job_id, status="exporting", percent=pct_base + 1.0, detail="Synthesizing synced keyboard SFX track...")
+        tmp_sfx_wav = work_dir / "keyboard_sfx.wav"
+        render_sfx_wav(draft, tmp_sfx_wav, presets_by_id=presets_map, force_enable=wants_sfx_only)
+        if wants_sfx_only or export_sfx_separate:
+            dest_sfx = unique_dest_path(dest_dir, f"{stem}_sfx", ".wav")
+            safe_write_bytes(dest_sfx, tmp_sfx_wav.read_bytes())
+            sfx_rel = to_project_rel(dest_sfx)
+
+    if wants_srt:
+        job_queue.update(job_id, status="exporting", percent=pct_base + 2.0, detail="Writing .srt subtitle file...")
+        dest_srt = unique_dest_path(dest_dir, stem, ".srt")
+        srt_rel = _write_srt_file(draft, dest_srt)
+
+    embed_sfx_path = tmp_sfx_wav if (embed_sfx and sfx_enabled) else None
+    span = max(10.0, 96.0 - (pct_base + 4.0))
+
+    if wants_mov:
+        codec_label = "PNG Alpha .mov" if alpha_codec == "png_mov" else "ProRes 4444 .mov"
+        job_queue.update(
+            job_id,
+            status="rendering",
+            percent=pct_base + 4.0,
+            detail=f"Rendering transparent {codec_label}{' + SFX' if embed_sfx_path else ''}...",
+        )
+        dest_mov = unique_dest_path(dest_dir, f"{stem}_subs", ".mov")
+        used_engine = render_alpha_mov(
+            draft,
+            dest_mov,
+            work_dir=work_dir / "alpha",
+            alpha_codec=alpha_codec,
+            render_engine=render_engine,
+            presets_by_id=presets_map,
+            sfx_wav=embed_sfx_path,
+            on_progress=lambda pct: job_queue.update(
+                job_id,
+                percent=round(pct_base + 4.0 + (pct / 100.0) * span, 1),
+                detail=f"Rendering transparent .mov ({int(pct)}%)...",
+            ),
+            on_proc=lambda p: job_queue.set_proc(job_id, p),
+            is_cancelled=lambda: job_queue.is_cancelled(job_id),
+        )
+        mov_rel = to_project_rel(dest_mov)
+        job_queue.update(job_id, percent=97.5, detail=f"Creating preview proxy ({used_engine})...")
+        generate_minimal_preview_mp4(dest_mov, preview_cache_path(mov_rel))
+
+    if wants_mp4:
+        job_queue.update(
+            job_id,
+            status="rendering",
+            percent=pct_base + 4.0,
+            detail=f"Rendering burned-in .mp4{' + SFX' if embed_sfx_path else ''}...",
+        )
+        dest_mp4 = unique_dest_path(dest_dir, f"{stem}_subtitled", ".mp4")
+        render_burned_mp4(
+            draft,
+            src_path,
+            dest_mp4,
+            work_dir=work_dir / "mp4",
+            presets_by_id=presets_map,
+            sfx_wav=embed_sfx_path,
+            on_progress=lambda pct: job_queue.update(
+                job_id,
+                percent=round(pct_base + 4.0 + (pct / 100.0) * span, 1),
+                detail=f"Rendering burned-in .mp4 ({int(pct)}%)...",
+            ),
+            on_proc=lambda p: job_queue.set_proc(job_id, p),
+            is_cancelled=lambda: job_queue.is_cancelled(job_id),
+        )
+        mp4_rel = to_project_rel(dest_mp4)
+
+    return {"srt_file": srt_rel, "mov_file": mov_rel, "mp4_file": mp4_rel, "sfx_file": sfx_rel}
+
+
 def _run_transcribe_job(job_id: str, payload: TranscribeRequest) -> None:
     work_dir = settings.resolved_cache_dir / "tmp" / f"sub_{job_id}"
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -178,21 +284,18 @@ def _run_transcribe_job(job_id: str, payload: TranscribeRequest) -> None:
         dest_dir.mkdir(parents=True, exist_ok=True)
         rel_source = to_project_rel(src_path)
 
-        # Auto-detect native video width/height/fps so video aspect ratio locks automatically
         meta = get_media_meta_service(payload.source_path)
         is_video_auto = bool(meta["is_video"])
         canvas_w = int(meta["width"]) if is_video_auto else int(payload.canvas_width or 1920)
         canvas_h = int(meta["height"]) if is_video_auto else int(payload.canvas_height or 1080)
         fps = int(meta["fps"]) if is_video_auto else int(payload.fps or 30)
 
-        # Resolve active style (preset_id -> DB preset, else payload.style)
         active_style = payload.style
         if payload.preset_id is not None:
             pr = get_preset(payload.preset_id)
             if pr is not None:
                 active_style = SubtitleStyleConfig.model_validate(pr["config"])
 
-        # 1. Extract 16kHz mono WAV
         job_queue.update(job_id, status="extracting", percent=4.0, detail="Extracting 16kHz audio...")
         duration = float(meta["duration"] or 0.0) or probe_duration_seconds(src_path)
         wav_path = work_dir / "audio_16k.wav"
@@ -205,18 +308,8 @@ def _run_transcribe_job(job_id: str, payload: TranscribeRequest) -> None:
         if duration <= 0:
             duration = probe_duration_seconds(wav_path)
 
-        # 2. Run faster-whisper
-        wants_mov = payload.export_mode in {"mov", "both"}
-        wants_srt = payload.export_mode in {"srt", "both"}
-        whisper_end_pct = 62.0 if wants_mov else 92.0
-
-        job_queue.update(
-            job_id,
-            status="transcribing",
-            percent=10.0,
-            detail=f"Loading Whisper ({payload.model})...",
-        )
-
+        whisper_end_pct = 62.0 if payload.export_mode in {"mov", "both", "mp4_burned"} else 90.0
+        job_queue.update(job_id, status="transcribing", percent=10.0, detail=f"Loading Whisper ({payload.model})...")
         result = transcribe_wav_file(
             wav_path,
             model_size=payload.model,
@@ -229,11 +322,9 @@ def _run_transcribe_job(job_id: str, payload: TranscribeRequest) -> None:
             ),
             is_cancelled=lambda: job_queue.is_cancelled(job_id),
         )
-
         if job_queue.is_cancelled(job_id):
             return
 
-        # 3. Build & save normalized v3 JSON draft
         draft = build_draft(
             source_rel_path=rel_source,
             duration=result["duration"] or duration,
@@ -247,74 +338,27 @@ def _run_transcribe_job(job_id: str, payload: TranscribeRequest) -> None:
             style=active_style,
             auto_ratio=is_video_auto,
         )
-
         stem = sanitize_stem(payload.output_stem or src_path.stem, fallback="subtitles")
-        draft_file = dest_dir / f"{stem}{DRAFT_SUFFIX}"
-        rel_draft = save_draft_file(draft, draft_file)
+        rel_draft = save_draft_file(draft, dest_dir / f"{stem}{DRAFT_SUFFIX}")
 
-        srt_rel = ""
-        mov_rel = ""
-
-        # 4. Export .srt if selected
-        if wants_srt:
-            job_queue.update(
-                job_id,
-                status="exporting",
-                percent=whisper_end_pct + 2.0,
-                detail="Writing .srt subtitle file...",
-            )
-            dest_srt = unique_dest_path(dest_dir, stem, ".srt")
-            srt_rel = _write_srt_file(draft, dest_srt)
-
-        # 5. Export transparent alpha .mov if selected
-        if wants_mov:
-            presets_map = _load_presets_map()
-            codec_label = "PNG Alpha .mov" if payload.alpha_codec == "png_mov" else "ProRes 4444 .mov"
-            job_queue.update(
-                job_id,
-                status="rendering",
-                percent=whisper_end_pct + 4.0,
-                detail=f"Rendering transparent {codec_label}...",
-            )
-            dest_mov = unique_dest_path(dest_dir, f"{stem}_subs", ".mov")
-            render_alpha_mov(
-                draft,
-                dest_mov,
-                work_dir=work_dir / "alpha",
-                alpha_codec=payload.alpha_codec,
-                render_engine=payload.render_engine,
-                presets_by_id=presets_map,
-                on_progress=lambda pct: job_queue.update(
-                    job_id,
-                    percent=round(66.0 + (pct / 100.0) * 30.0, 1),
-                    detail=f"Rendering transparent .mov ({int(pct)}%)...",
-                ),
-                on_proc=lambda p: job_queue.set_proc(job_id, p),
-                is_cancelled=lambda: job_queue.is_cancelled(job_id),
-            )
-            mov_rel = to_project_rel(dest_mov)
-            job_queue.update(job_id, percent=97.5, detail="Creating preview proxy...")
-            generate_minimal_preview_mp4(dest_mov, preview_cache_path(mov_rel))
-
+        out = _execute_subtitle_exports(
+            job_id, draft, src_path, dest_dir, work_dir, stem,
+            export_mode=payload.export_mode, alpha_codec=payload.alpha_codec,
+            render_engine=payload.render_engine, embed_sfx=payload.embed_sfx,
+            export_sfx_separate=payload.export_sfx_separate, pct_base=whisper_end_pct,
+        )
         if job_queue.is_cancelled(job_id):
             return
 
-        outputs = [x for x in (srt_rel, mov_rel) if x]
+        outputs = [x for x in (out["mp4_file"], out["mov_file"], out["sfx_file"], out["srt_file"]) if x]
         summary_detail = (
             f"{len(draft.segments)} cues · {result['language'].upper()} · "
             f"{result['device_used'].upper()} ({result['compute_type']})"
         )
         job_queue.update(
-            job_id,
-            status="completed",
-            percent=100.0,
-            detail=summary_detail,
-            draft_path=rel_draft,
-            srt_file=srt_rel,
-            mov_file=mov_rel,
-            output_file=outputs[0] if outputs else rel_draft,
-            detected_language=result["language"],
-            segment_count=len(draft.segments),
+            job_id, status="completed", percent=100.0, detail=summary_detail,
+            draft_path=rel_draft, **out, output_file=outputs[0] if outputs else rel_draft,
+            detected_language=result["language"], segment_count=len(draft.segments),
         )
     except Exception as exc:
         if job_queue.is_cancelled(job_id):
@@ -335,72 +379,37 @@ def _run_export_job(
     export_mode: str,
     alpha_codec: str = "prores_4444",
     render_engine: str = "auto",
+    embed_sfx: bool = True,
+    export_sfx_separate: bool = False,
 ) -> None:
     work_dir = settings.resolved_cache_dir / "tmp" / f"sub_exp_{job_id}"
     work_dir.mkdir(parents=True, exist_ok=True)
     try:
-        base, dest_dir = _resolve_default_subtitles_folder(draft.source_path, target_folder)
+        _, dest_dir = _resolve_default_subtitles_folder(draft.source_path, target_folder)
         dest_dir.mkdir(parents=True, exist_ok=True)
 
-        # Persist latest edits to draft JSON if we have a draft path
         rel_draft = draft_rel_path
         if draft_rel_path:
             draft_disk = resolve_safe_path(draft_rel_path, allow_root=False)
             rel_draft = save_draft_file(draft, draft_disk)
 
+        src_abs = resolve_safe_path(draft.source_path, allow_root=False) if draft.source_path else Path("")
         fallback_stem = Path(draft.source_path).stem if draft.source_path else "subtitles"
         stem = sanitize_stem(output_stem or fallback_stem, fallback="subtitles")
 
-        srt_rel = ""
-        mov_rel = ""
-
-        if export_mode in {"srt", "both"}:
-            job_queue.update(job_id, status="exporting", percent=15.0, detail="Writing .srt file...")
-            dest_srt = unique_dest_path(dest_dir, stem, ".srt")
-            srt_rel = _write_srt_file(draft, dest_srt)
-
-        if export_mode in {"mov", "both"}:
-            presets_map = _load_presets_map()
-            codec_label = "PNG Alpha .mov" if alpha_codec == "png_mov" else "ProRes 4444 .mov"
-            job_queue.update(
-                job_id,
-                status="rendering",
-                percent=20.0,
-                detail=f"Rendering transparent {codec_label}...",
-            )
-            dest_mov = unique_dest_path(dest_dir, f"{stem}_subs", ".mov")
-            used_engine = render_alpha_mov(
-                draft,
-                dest_mov,
-                work_dir=work_dir / "alpha",
-                alpha_codec=alpha_codec,
-                render_engine=render_engine,
-                presets_by_id=presets_map,
-                on_progress=lambda pct: job_queue.update(
-                    job_id,
-                    percent=round(20.0 + (pct / 100.0) * 76.0, 1),
-                    detail=f"Rendering transparent .mov ({int(pct)}%)...",
-                ),
-                on_proc=lambda p: job_queue.set_proc(job_id, p),
-                is_cancelled=lambda: job_queue.is_cancelled(job_id),
-            )
-            mov_rel = to_project_rel(dest_mov)
-            job_queue.update(job_id, percent=97.0, detail=f"Creating preview proxy ({used_engine})...")
-            generate_minimal_preview_mp4(dest_mov, preview_cache_path(mov_rel))
-
+        out = _execute_subtitle_exports(
+            job_id, draft, src_abs, dest_dir, work_dir, stem,
+            export_mode=export_mode, alpha_codec=alpha_codec,
+            render_engine=render_engine, embed_sfx=embed_sfx,
+            export_sfx_separate=export_sfx_separate, pct_base=14.0,
+        )
         if job_queue.is_cancelled(job_id):
             return
 
-        outputs = [x for x in (srt_rel, mov_rel) if x]
+        outputs = [x for x in (out["mp4_file"], out["mov_file"], out["sfx_file"], out["srt_file"]) if x]
         job_queue.update(
-            job_id,
-            status="completed",
-            percent=100.0,
-            detail="Export completed",
-            draft_path=rel_draft,
-            srt_file=srt_rel,
-            mov_file=mov_rel,
-            output_file=outputs[0] if outputs else rel_draft,
+            job_id, status="completed", percent=100.0, detail="Export completed",
+            draft_path=rel_draft, **out, output_file=outputs[0] if outputs else rel_draft,
             segment_count=len(draft.segments),
         )
     except Exception as exc:
@@ -473,6 +482,8 @@ def start_export_service(payload: ExportSubtitlesRequest) -> dict:
             "draft_path": draft_rel,
             "srt_file": "",
             "mov_file": "",
+            "mp4_file": "",
+            "sfx_file": "",
             "output_file": "",
             "detected_language": draft.language,
             "segment_count": len(draft.segments),
@@ -489,6 +500,8 @@ def start_export_service(payload: ExportSubtitlesRequest) -> dict:
         payload.export_mode,
         payload.alpha_codec,
         payload.render_engine,
+        payload.embed_sfx,
+        payload.export_sfx_separate,
     )
     return job
 
